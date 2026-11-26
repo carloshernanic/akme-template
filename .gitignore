@@ -60,3 +60,10 @@ ontology/pending/activity.tmp
 
 # copias da ontologia guardadas pelo akme reset
 backups/
+docs/inicio.js
+docs/anim.js
+docs/status.js
+
+# worktrees locais do Claude Code
+.claude/worktrees/
+.claude/settings.local.json
