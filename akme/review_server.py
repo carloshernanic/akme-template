@@ -1,7 +1,8 @@
 """Servidor local da pagina de revisao (`akme review`). Somente 127.0.0.1.
 
 Rotas de leitura: /api/status, /api/stage, /api/pending, /api/requirements, /api/data, /api/sources,
-/api/events, /api/round, /api/chat, e /neo4j/guia (o tutorial do projeto no Neo4j Browser, gerado pelo `publish --target
+/api/events, /api/round, /api/progress (o que o agente esta fazendo agora, a aplicacao em curso e se a exportacao
+para o Neo4j esta pronta), /api/apply/status, /api/chat, e /neo4j/guia (o tutorial do projeto no Neo4j Browser, gerado pelo `publish --target
 neo4j`, unica rota com CORS, so para as origens do Neo4j Browser: o Browser busca o guia de outra origem, por
 `:guide <url>`), e /api/versao (versao do akme e recursos deste servidor: a CLI reconhece um servidor de codigo antigo). Rotas de escrita: /api/review (grava a decisao no pendente), /api/propose (o revisor
 cria ou altera um requisito, ou corrige um mapping aplicado), /api/apply (aplica em lote as decididas, com nome de quem aprova), /api/chat
@@ -37,6 +38,7 @@ from .tools.neo4j_guide import GUIDE_FILE, GUIDE_ROUTE
 from .tools.neo4j_page import LoadRefused, export_load, export_status, reload_env
 from .tools.ontology_write import EditError, apply_reviewed, propose_edit, review_edit
 from .tools.requirements import cq_references, requirements_status
+from .tools.progress import ApplyBusy, ApplyJobs, agent_state
 from .tools.review_view import present
 from .tools.review_round import read_round, round_path
 from .tools.stage import current_stage
@@ -64,6 +66,16 @@ def _source_columns(project: Project) -> dict[str, list[str]]:
     """Colunas de cada tabela do profile ({tabela: [coluna, ...]}): o formulario de corrigir mapping oferece so essas."""
     prof = load_profile(project)
     return {s.name: [c.name for c in s.columns] for s in prof.sources} if prof else {}
+
+
+def _source_schema(project: Project) -> dict[str, list[dict[str, Any]]]:
+    """Colunas de cada tabela com tipo e se e chave candidata ({tabela: [{name, type, key}]}), so nomes, sem dado:
+    o card de mapeamento desenha a tabela com a coluna apontada em destaque."""
+    prof = load_profile(project)
+    if not prof:
+        return {}
+    return {s.name: [{"name": c.name, "type": c.type, "key": bool(c.candidate_key)} for c in s.columns]
+            for s in prof.sources}
 
 
 def _pending_view(project: Project) -> list[dict[str, Any]]:
@@ -110,6 +122,18 @@ class _HttpError(Exception):
 
 
 def make_handler(project: Project):
+    jobs = ApplyJobs()  # um lote de aplicacao por vez neste servidor
+
+    def apply_error(exc: BaseException) -> dict[str, Any]:
+        """A excecao do lote no formato que a pagina mostra (o mesmo das respostas de erro do POST)."""
+        if isinstance(exc, BatchError):
+            return {"error": str(exc), "new_errors": exc.new_errors, "code": 409}
+        if isinstance(exc, _HttpError):
+            return {"error": exc.message, "code": exc.code} | exc.extra
+        if isinstance(exc, EditError):
+            return {"error": str(exc), "code": 404 if "nao encontrada" in str(exc) else 400}
+        return {"error": str(exc), "code": 400 if isinstance(exc, ValueError) else 500}
+
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(project.docs_dir), **kwargs)
@@ -184,6 +208,10 @@ def make_handler(project: Project):
                     return self._json(200, current_stage(project))
                 if url.path == "/api/round":
                     return self._json(200, read_round(project) or {})
+                if url.path == "/api/progress":
+                    return self._json(200, agent_state(project) | {"apply": jobs.current()})
+                if url.path == "/api/apply/status":
+                    return self._json(200, jobs.current() or {})
                 if url.path == "/api/pending":
                     return self._json(200, _pending_view(project))
                 if url.path == "/api/requirements":
@@ -202,6 +230,7 @@ def make_handler(project: Project):
                     data["round"] = read_round(project) or {}
                     data["token"] = state_token(project)
                     data["source_columns"] = _source_columns(project)
+                    data["source_schema"] = _source_schema(project)
                     return self._json(200, data)
                 if url.path == "/api/events":
                     return self._json(200, self._events(parse_qs(url.query)))
@@ -384,6 +413,8 @@ def make_handler(project: Project):
                 return self._json(exc.code, {"error": exc.message} | exc.extra)
             except LoadRefused as exc:
                 return self._json(exc.code, {"error": str(exc)} | exc.extra)
+            except ApplyBusy as exc:
+                return self._json(409, {"error": str(exc), "busy": True})
             except BatchError as exc:
                 return self._json(409, {"error": str(exc), "new_errors": exc.new_errors})
             except EditError as exc:
@@ -426,18 +457,29 @@ def make_handler(project: Project):
                 raise
 
         def _apply(self, body: dict[str, Any]) -> dict[str, Any]:
-            """Aplica em lote as decididas. O nome de quem aprova e obrigatorio e fica no changelog."""
+            """Aplica em lote as decididas. O nome de quem aprova e obrigatorio e fica no changelog. Com
+            `background`, o lote roda numa thread e a pagina acompanha as fases em /api/apply/status; um segundo
+            pedido enquanto o primeiro roda e recusado (409), para o clique repetido nao virar outro lote."""
             rnd = read_round(project)
-            if rnd and rnd.get("status") == "proposing":
+            # com o agente sem sinal no meio da rodada (caiu ou espera permissao), a pagina libera as decisoes;
+            # o servidor segue o mesmo criterio, senao o humano decide e o salvar falha
+            if rnd and rnd.get("status") == "proposing" and agent_state(project)["state"] not in ("stalled", "idle"):
                 raise _HttpError(409, "O agente ainda está propondo edições. Aguarde a conclusão da rodada para aplicar.")
             approved_by = str(body.get("approved_by") or "").strip()
             if not approved_by:
                 raise _HttpError(400, "approved_by obrigatorio")
             stage = str(body.get("stage") or "all")
-            out = apply_reviewed(project, approved_by, stage, via="page")
-            export(project)
-            out["stage_after"] = current_stage(project)
-            return out
+
+            def work(progress: Any) -> dict[str, Any]:
+                out = apply_reviewed(project, approved_by, stage, via="page", progress=progress)
+                progress("export", {})
+                export(project)
+                out["stage_after"] = current_stage(project)
+                return out
+
+            if body.get("background"):
+                return {"job": jobs.start(work, apply_error)}
+            return jobs.run_sync(work)
 
         @staticmethod
         def _clean_source_name(val: Any) -> str:
@@ -594,7 +636,7 @@ def is_running(port: int, timeout: float = 1.0) -> bool:
 
 
 # recursos que este codigo serve; um servidor que nao lista todos em /api/versao e de codigo antigo (ou de antes da rota)
-FEATURES = ("neo4j_guia", "cors_browser", "neo4j_exportar")
+FEATURES = ("neo4j_guia", "cors_browser", "neo4j_exportar", "progresso")
 STALE = ("o servidor da pagina local esta desatualizado: pare e rode `uv run akme review` de novo "
          "(o akme nunca encerra o processo sozinho)")
 

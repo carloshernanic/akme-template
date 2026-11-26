@@ -99,3 +99,32 @@ def test_stage_returns_checklist_for_current_stage(project):
     assert all(s["done"] in (True, False, None) and "tools" in s for s in st["checklist"])
     review = next(s for s in st["checklist"] if s["text"].startswith("Humano revisou"))
     assert review["done"] is False  # nada proposto ainda nao conta como revisado
+
+
+def test_wait_keeps_waiting_while_a_long_apply_is_still_writing(seeded, monkeypatch):
+    # o lote ja apagou os pendentes, mas o validate final demora mais que a folga curta
+    from akme.tools import review_round
+    rnd = open_round(seeded)
+    review_round.mark_applying(seeded, True)
+    assert read_round(seeded)["applying_since"]
+    real_monotonic = time.monotonic
+    start = real_monotonic()
+    # cada segundo real conta como 20: a folga curta acaba bem antes do lote fechar
+    monkeypatch.setattr(review_round.time, "monotonic", lambda: start + (real_monotonic() - start) * 20)
+
+    def close_later():
+        time.sleep(1.0)  # equivale a 20 s de lote
+        review_round.close_round(seeded, {"applied": [], "rejected": []}, "ana", "page")
+
+    threading.Thread(target=close_later, daemon=True).start()
+    out = wait_for_review(seeded, rnd["id"], timeout=600, poll=0.05)
+    assert out["status"] == "applied"
+    assert "applying_since" not in read_round(seeded)
+
+
+def test_failed_apply_clears_the_applying_marker(seeded):
+    from akme.tools import review_round
+    open_round(seeded)
+    review_round.mark_applying(seeded, True)
+    review_round.mark_applying(seeded, False)
+    assert "applying_since" not in read_round(seeded)

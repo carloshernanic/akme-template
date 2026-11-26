@@ -44,8 +44,15 @@
       ? visible.map((src) => `<label class="setup-source-item"><input type="checkbox" data-setup-src="${esc(src)}"${S.selected.has(src) ? " checked" : ""}><span class="mono">${esc(src)}</span></label>`).join("")
       : `<div class="p secondary" style="padding:8px">${sources.length ? "Nenhuma tabela encontrada com esse filtro." : "Nenhuma tabela listada pelo adaptador."}</div>`;
 
+    // configuracao ja salva: a tela diz por quem e quando, para ninguem achar que o fluxo ainda nao comecou
+    const dm = S.state.decision_mode || {};
+    let when = "";
+    try { when = dm.authorized_at ? new Date(dm.authorized_at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""; } catch (e) { /* data fora do padrao */ }
+    const saved = S.state.setup_done ? `<div class="callout callout-ok setup-saved"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/></svg>
+        <div><div class="t">Configuração já salva${dm.authorized_by ? " por " + esc(dm.authorized_by) : ""}${when ? " em " + esc(when) : ""}: modo ${dm.mode === "auto" ? "automático" : "manual"}</div>
+        <div class="b">O fluxo já começou: o agente segue a partir do passo 2 (Caso de uso). Mude algo aqui só se quiser trocar o modo, o nome ou as tabelas.</div></div></div>` : "";
     S.el.innerHTML = `<div class="card setup-card">
-      <div><h2 class="h2">Configuração inicial</h2><p class="p secondary">Defina como a ontologia será criada e quais tabelas devem ser perfiladas.</p></div>
+      <div><h2 class="h2">Configuração inicial</h2><p class="p secondary">Defina como a ontologia será criada e quais tabelas devem ser perfiladas.</p></div>${saved}
       <div class="field">
         <span class="field-label">Modo de criação</span>
         <div class="seg" role="group" aria-label="Modo de criação">${btnMode("human", "Manual (eu aprovo)", "Você revisa e aprova cada etapa na página.")}${btnMode("auto", "Automático (IA decide)", "A IA decide e aplica as etapas em seu nome.")}</div>

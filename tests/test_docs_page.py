@@ -30,7 +30,7 @@ def test_review_js_talks_to_every_endpoint():
 
 def test_etapa1_js_has_three_screens():
     js = (DOCS / "etapa1.js").read_text(encoding="utf-8")
-    for needle in ("window.AkmeEtapa1", "Nada a decidir", "Caso de uso", "Perguntas", "Lacunas e divergências"):
+    for needle in ("window.AkmeEtapa1", "Nada pendente para decidir", "Caso de uso", "Perguntas", "Lacunas e divergências"):
         assert needle in js, needle
     assert "Usar na construção" not in js and "Guardar para o teste" not in js
 
@@ -71,7 +71,8 @@ def test_etapa1_tela_do_glossario():
     # o glossario fica na mesma tela das perguntas, sem passo proprio escondido
     assert 'if (f === "cq") return [1];' in js and "screenGl" not in js and "${sectionGl(M)}" in js
     review = (DOCS / "review.js").read_text(encoding="utf-8")
-    assert "Conferir e salvar" in review, "a faixa do agente esperando fala do botao da etapa 1"
+    status = (DOCS / "status.js").read_text(encoding="utf-8")
+    assert "Conferir e salvar" in status, "o painel do agente esperando fala do botao da etapa 1"
     assert 'label: "CQs e glossário"' in review
 
 
@@ -89,9 +90,11 @@ def test_salvar_so_com_tudo_decidido():
     # o botao do rodape decide o que falta aqui, leva ao passo com pendencia e so entao salva
     review = (DOCS / "review.js").read_text(encoding="utf-8")
     assert "function pendingElsewhere(" in review and "pendingElsewhere, goStep" in review
+    assert "open.filter((s) => !s.back).concat(open.filter((s) => s.back))" in review, "passos adiante vem antes"
     for name in ("etapa1.js", "outras.js"):
         js = (DOCS / name).read_text(encoding="utf-8")
-        for needle in ("Próxima decisão ↓", "`Ir para ${away.label} →`", "function missingFor(", "pendingElsewhere"):
+        # para frente "Ir para"; para tras so quando nada sobra adiante, dizendo que falta decidir la
+        for needle in ("Próxima decisão ↓", "Ir para ${", "← Falta decidir em ${", "function missingFor(", "pendingElsewhere"):
             assert needle in js, (name, needle)
     etapa1 = (DOCS / "etapa1.js").read_text(encoding="utf-8")
     assert "Falta decidir em:" in etapa1, "o salvar da etapa 1 tambem recusa com pendencia em outro passo"

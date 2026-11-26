@@ -100,18 +100,31 @@
     if (OU_STEPS.has(id) && OU() && OU().countFor) return OU().countFor(S.data, id);
     return 0;
   }
-  function updateE1Count() { renderFlowNav(); renderNav(); }
+  // decidir algo na tela atualiza na hora o menu e o painel do agente (mesmo numero nos dois)
+  const refreshPanel = () => { if (window.AkmeStatus && window.AkmeStatus.render) window.AkmeStatus.render(); };
+  function updateE1Count() { renderFlowNav(); renderNav(); refreshPanel(); }
   // passos onde se decide alguma coisa, na ordem do menu
   const DECIDE_STEPS = ["uc", "cq", "gd", "classes", "rels", "mapping"];
   const stepLabel = (id) => (FLOW_GROUPS.flatMap((g) => g.items).find((it) => it.id === id) || {}).label || id;
   // passos (fora o atual) com algo ainda sem decisao; decidido e nao salvo ja nao conta
+  // ordem: primeiro os passos depois do atual (o fluxo segue para frente), depois os anteriores, marcados
+  // com back para o botao dizer que volta (ex.: proposito que chegou em Caso de uso junto com as CQs)
   function pendingElsewhere() {
-    return DECIDE_STEPS.filter((id) => id !== S.step && stepCount(id) > 0 && (
+    const here = DECIDE_STEPS.indexOf(S.step);
+    const open = DECIDE_STEPS.filter((id) => id !== S.step && stepCount(id) > 0 && (
       (E1_STEPS.has(id) && E1() && E1().missingFor ? E1().missingFor(S.data, id).length : 0)
       || (OU() && OU().missingFor ? OU().missingFor(S.data, id).length : 0)))
-      .map((id) => ({ id, label: stepLabel(id) }));
+      .map((id) => ({ id, label: stepLabel(id), back: here >= 0 && DECIDE_STEPS.indexOf(id) < here }));
+    return open.filter((s) => !s.back).concat(open.filter((s) => s.back));
   }
-  function updateOuCount() { renderFlowNav(); renderNav(); }
+  function updateOuCount() { renderFlowNav(); renderNav(); refreshPanel(); }
+  // o mesmo numero no menu, no painel do agente e na tela: propostas ainda sem decisao (decidir e local ate salvar)
+  function stepTodo(id) {
+    if (!stepCount(id)) return 0;
+    const e1 = E1_STEPS.has(id) && E1() && E1().missingFor ? E1().missingFor(S.data, id).length : 0;
+    const ou = OU() && OU().missingFor ? OU().missingFor(S.data, id).length : 0;
+    return e1 + ou;
+  }
 
   // ---------- utilidades ----------
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -132,6 +145,12 @@
   const round = () => S.data.round || {};
   const agentWaiting = () => round().status === "waiting";
   const agentProposing = () => round().status === "proposing";
+  // agente sem sinal no meio da rodada (caiu, ou espera permissao): a trava nao pode prender o humano
+  const agentStuck = () => {
+    const p = window.AkmeStatus && window.AkmeStatus.get();
+    return !!p && (p.state === "stalled" || p.state === "idle");
+  };
+  const lockOn = () => agentProposing() && !agentStuck();
   // para onde o humano volta fora do modo canal: o chat do agente que abriu a rodada (o servidor guarda o nome)
   const agentChat = () => (round().harness ? `o chat do ${round().harness}` : "o chat do seu agente (no terminal ou no editor)");
   window.AkmeBack = { chat: agentChat };
@@ -160,19 +179,27 @@
   }
 
   // ---------- navegação lateral unificada ----------
+  // marcador "ja visitei" do Neo4j e da Exportacao: um por projeto, para nao vazar de uma ontologia para outra
+  const visitKey = (id) => `akme-step-${id}:${(S.data && S.data.project) || ""}`;
   function stepDone(id) {
     const r = req();
     const domainClasses = (S.data.classes || []).filter((c) => !["Entity", "Relation", "Rule", "Metric"].includes(c.name));
-    if (id === "inicio") return Boolean(S.setupSaved || (S.data.decision_mode && S.data.decision_mode.authorized_by));
-    if (id === "uc") return Boolean((r.use_cases || []).length || r.no_use_case);
+    // passo com proposta ainda sem decisao nao esta concluido, mesmo que ja tenha algo aplicado
+    const open = () => stepCount(id) > 0;
+    if (id === "inicio") {
+      const dm = (S.data.stage && S.data.stage.decision_mode) || S.data.decision_mode || {};
+      return Boolean(S.setupSaved || (dm.chosen && S.data.project && S.data.project !== "akme-template"));
+    }
+    if (id === "uc") return Boolean((r.use_cases || []).length || r.no_use_case) && !open();
     // o glossario e decidido no mesmo passo: com sigla pendente, o passo ainda nao terminou
-    if (id === "cq") return Boolean((r.competency_questions || []).length) && !stepCount("cq");
-    if (id === "gd") return !stepCount("gd") && Boolean((r.gaps || []).length || (r.divergences || []).length || domainClasses.length);
-    if (id === "classes") return Boolean(domainClasses.length);
-    if (id === "rels") return Boolean((S.data.relations || []).length);
-    if (id === "mapping") return Boolean((S.data.mappings || []).length || (S.data.sources || []).length);
-    if (id === "neo4j") return read("akme-step-neo4j") === "1";
-    if (id === "exports") return read("akme-step-exports") === "1";
+    if (id === "cq") return Boolean((r.competency_questions || []).length) && !open();
+    if (id === "gd") return !open() && Boolean((r.gaps || []).length || (r.divergences || []).length || domainClasses.length);
+    if (id === "classes") return Boolean(domainClasses.length) && !open();
+    if (id === "rels") return Boolean((S.data.relations || []).length) && !open();
+    // o mapeamento so fecha com as tabelas do Neo4j decididas (chave e tipos vem junto, no add_source)
+    if (id === "mapping") return Boolean((S.data.mappings || []).length && (S.data.sources || []).length) && !open();
+    if (id === "neo4j") return read(visitKey("neo4j")) === "1";
+    if (id === "exports") return read(visitKey("exports")) === "1";
     return false;
   }
 
@@ -183,12 +210,17 @@
       <div class="nav-group">
         <div class="nav-group-title">${esc(g.group)}</div>
         ${g.items.map((it) => {
-          const n = stepCount(it.id);
+          const n = stepTodo(it.id), unsaved = !n && stepCount(it.id) > 0;
           const cur = S.step === it.id;
-          const done = stepDone(it.id);
-          return `<button type="button" class="nav-step" data-nav-step="${it.id}"${cur ? ' aria-current="page"' : ""}${done ? ' data-done="true"' : ""}>
-            <span class="step-marker">${esc(it.num)}</span>
-            <span>${esc(it.label)}</span>${n ? `<span class="count">${n}</span>` : ""}
+          // o Neo4j so conta como concluido com a exportacao pronta
+          const neo = it.id === "neo4j" && window.AkmeStatus && window.AkmeStatus.get() ? window.AkmeStatus.get().neo4j : null;
+          const done = stepDone(it.id) && !(neo && !neo.ready);
+          // etapa que acabou de fechar ganha um destaque curto; o agente trabalhando nela, um ponto pulsando
+          const just = done && S.doneSteps && !S.doneSteps.has(it.id);
+          const extra = window.AkmeStatus ? window.AkmeStatus.navExtra(it.id) : "";
+          return `<button type="button" class="nav-step${just ? " just-done" : ""}" data-nav-step="${it.id}"${cur ? ' aria-current="page"' : ""}${done ? ' data-done="true"' : ""}>
+            <span class="step-marker">${done ? I.check : esc(it.num)}</span>
+            <span>${esc(it.label)}</span>${extra}${n ? `<span class="count" title="${n === 1 ? "1 proposta sem decisão" : n + " propostas sem decisão"}">${n}</span>` : unsaved ? '<span class="count count-dot" title="Tudo decidido; falta salvar">•</span>' : ""}
           </button>`;
         }).join("")}
       </div>`).join("");
@@ -200,9 +232,22 @@
     </div>`;
     nav.innerHTML = groupsHtml + ontoHtml;
   }
+  // chamado depois de cada carga de dados: avisa a etapa que fechou e guarda o que ja estava concluido
+  function trackDone() {
+    const now = new Set(FLOW_GROUPS.flatMap((g) => g.items).map((it) => it.id).filter(stepDone));
+    if (S.doneSteps) {
+      const fresh = [...now].filter((id) => !S.doneSteps.has(id) && DECIDE_STEPS.includes(id));
+      if (fresh.length) {
+        renderFlowNav(); // desenha com o destaque antes de guardar o novo conjunto
+        toast(`${fresh.length > 1 ? "Passos concluídos" : "Passo concluído"}: ${fresh.map(stepLabel).join(", ")}.`);
+      }
+    }
+    S.doneSteps = now;
+  }
 
   function setStep(name, persist = true) {
     if (!ALL_STEPS.has(name)) name = "inicio";
+    const changed = S.step !== name;
     S.step = name;
     S.tab = name === "ontologia" ? "ontologia" : name === "neo4j" ? "exportar" : "revisao";
     const vInicio = $("#view-inicio"), vRev = $("#view-revisao"), vOnt = $("#view-ontologia"), vExp = $("#view-exportar"), vDl = $("#view-downloads");
@@ -217,6 +262,12 @@
     if (bar) bar.hidden = !(E1_STEPS.has(name) || OU_STEPS.has(name)) || lean();
     renderFlowNav();
     if (persist) store("akme-step", name);
+    if (changed) {
+      // a tela nova entra com uma transicao curta, em vez de so aparecer
+      const shown = [vInicio, vRev, vOnt, vExp, vDl].find((v) => v && !v.hidden);
+      if (shown) { shown.classList.remove("view-enter"); void shown.offsetWidth; shown.classList.add("view-enter"); }
+      window.dispatchEvent(new CustomEvent("akme:step", { detail: name }));
+    }
     if (name === "inicio" && window.AkmeInicio) {
       window.AkmeInicio.mount(vInicio, { api: S.api, onSaved: async (st) => {
         S.setupSaved = true;
@@ -231,11 +282,11 @@
     } else if (name === "ontologia" && window.AkmeGraph) {
       window.AkmeGraph.show(); dispatchEvent(new Event("resize"));
     } else if (name === "neo4j" && window.AkmeExport) {
-      store("akme-step-neo4j", "1");
+      store(visitKey("neo4j"), "1");
       renderFlowNav();
       window.AkmeExport.show();
     } else if (name === "exports" && window.AkmeExport && window.AkmeExport.showDownloads) {
-      store("akme-step-exports", "1");
+      store(visitKey("exports"), "1");
       renderFlowNav();
       window.AkmeExport.showDownloads();
     } else if (E1_STEPS.has(name) || OU_STEPS.has(name)) {
@@ -1025,13 +1076,16 @@
     const el = $("#rv-round");
     if (!el) return;
     const r = round();
+    // o painel do agente no topo (status.js) diz o que esta acontecendo; aqui fica so o aviso de que as
+    // propostas ainda estao chegando e as decisoes abrem quando a rodada fechar
     let html = "";
-    if (S.api && r.status === "proposing") {
-      html = `<div class="e1-proposing-banner"><span class="spinner" aria-hidden="true"></span><div><div class="t">IA propondo edições…</div><div class="b">Aguarde a conclusão da rodada para revisar e aplicar.</div></div></div>`;
-    } else if (S.api && r.status === "waiting") {
-      html = `<div class="callout callout-nota">${I.info}<div><div class="t">O agente está esperando sua resposta</div><div class="b">Revise os itens desta etapa e clique em <b>Conferir e salvar</b>.</div></div></div>`;
+    if (S.api && r.status === "proposing" && agentStuck()) {
+      html = `<div class="e1-proposing-banner stuck"><div><div class="t">O agente parou no meio da rodada</div><div class="b">As propostas que chegaram já podem ser decididas e salvas. Para ele continuar, escreva <b>continue</b> em ${esc(channel() ? "a conversa desta página" : agentChat())}.</div></div></div>`;
+    } else if (S.api && r.status === "proposing") {
+      html = `<div class="e1-proposing-banner"><span class="spinner" aria-hidden="true"></span><div><div class="t">As propostas estão chegando</div><div class="b">Você já pode ler cada uma. Os botões de decisão liberam quando o agente terminar esta rodada.</div></div></div>`;
     }
-    el.innerHTML = html;
+    // so reescreve quando muda: o polling do painel nao reinicia o spinner a cada poucos segundos
+    if (S.roundHtml !== html || el.hidden === !!html) { el.innerHTML = html; S.roundHtml = html; }
     el.hidden = !html;
   }
   function renderMode() {
@@ -1071,7 +1125,7 @@
   }
   function render() {
     if (document.body) {
-      document.body.classList.toggle("is-proposing", agentProposing());
+      document.body.classList.toggle("is-proposing", lockOn());
     }
     buildCards();
     renderMode();
@@ -1082,6 +1136,8 @@
     renderProgress();
     renderCardNav();
     renderBar();
+    trackDone();
+    if (window.AkmeStatus) { window.AkmeStatus.markCards($("#view-revisao")); window.AkmeStatus.render(); }
   }
   function rerenderCard(key, focus) {
     if (S.selected !== key) return render();
@@ -1101,19 +1157,39 @@
     el.textContent = text;
   }
   let toastTimer = null;
+  // fila de avisos: um nao apaga o outro (ex.: "Passo concluido" e "Salvo e aplicado" chegando juntos)
+  const toastQ = [];
+  let toastCur = null;
   function toast(text, action) {
+    if ((toastCur && toastCur.text === text) || toastQ.some((t) => t.text === text)) return;
+    toastQ.push({ text, action });
+    if (!toastCur) toastNext();
+    else if (!toastCur.action) { clearTimeout(toastTimer); toastTimer = setTimeout(toastHide, 3500); } // o atual encurta para dar a vez
+  }
+  function toastHide() {
+    const el = $("#rv-toast");
+    if (el) el.hidden = true;
+    toastCur = null;
+    clearTimeout(toastTimer);
+    if (toastQ.length) toastTimer = setTimeout(toastNext, 200);
+  }
+  function toastNext() {
+    const t = toastQ.shift();
+    if (!t) return;
+    toastCur = t;
+    const { text, action } = t;
     let el = $("#rv-toast");
     if (!el) { el = document.createElement("div"); el.id = "rv-toast"; el.className = "toast"; el.setAttribute("role", "status"); document.body.appendChild(el); }
-    el.innerHTML = `<span>${esc(text)}</span>${action ? `<button type="button" class="btn btn-sm" data-act="toast-action">${esc(action.label)}</button>` : ""}<button type="button" class="btn btn-ghost btn-icon btn-sm" aria-label="Fechar" data-act="toast-close" style="color:inherit">${I.x}</button>`;
+    el.innerHTML = `<span>${esc(text)}</span>${toastQ.length ? `<span class="toast-more">+${toastQ.length}</span>` : ""}${action ? `<button type="button" class="btn btn-sm" data-act="toast-action">${esc(action.label)}</button>` : ""}<button type="button" class="btn btn-ghost btn-icon btn-sm" aria-label="Fechar" data-act="toast-close" style="color:inherit">${I.x}</button>`;
     el.hidden = false;
     el.onclick = (e) => {
       const b = e.target.closest("[data-act]");
       if (!b) return;
       if (b.dataset.act === "toast-action" && action) action.onClick();
-      el.hidden = true;
+      toastHide();
     };
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, 12000);
+    toastTimer = setTimeout(toastHide, toastQ.length && !action ? 4000 : 12000);
   }
 
   // ---------- aplicar ----------
@@ -1137,11 +1213,17 @@
     const body = $("#rv-dialog-body");
     const btn = body.querySelector('[data-act="dlg-apply"]');
     if (btn) { btn.disabled = true; btn.textContent = "Aplicando…"; }
+    body.querySelectorAll("button, input").forEach((x) => { x.disabled = true; });
     S.busy = true; renderBar();
     const waited = agentWaiting();
     let out = null, err = null;
-    try { out = await S.api.post("/api/apply", { approved_by: approver.trim(), stage: "all" }); }
-    catch (e) { err = e; }
+    try {
+      if (window.AkmeStatus) {
+        const live = document.createElement("div");
+        body.appendChild(live);
+        out = await window.AkmeStatus.applyBox(live).run(S.api, { approved_by: approver.trim(), stage: "all" });
+      } else out = await S.api.post("/api/apply", { approved_by: approver.trim(), stage: "all" });
+    } catch (e) { err = e; }
     S.busy = false;
     if (err) {
       const errs = (err.body && err.body.new_errors) || [];
@@ -1184,7 +1266,7 @@
     const b = e.target.closest("[data-act]");
     if (!b || b.disabled) return;
     const act = b.dataset.act, key = b.dataset.key;
-    if (isAuto() && DECISION_ACTS.has(act)) return;
+    if ((isAuto() || lockOn()) && DECISION_ACTS.has(act)) return;
     switch (act) {
       case "mode": S.mode = b.dataset.value === "etapa1" ? "etapa1" : "outras"; S.selected = null; render(); renderBar(); return;
       case "goto": return gotoPending(b.dataset.id);
@@ -1305,20 +1387,10 @@
           S.token = r.token;
           // Se o agente estiver propondo edicoes, aguardamos ate ele abrir/esperar a revisao
           // antes de recarregar a tela inteira e anunciar itens parciais
-          if (agentProposing()) {
-            try {
-              const rndData = await S.api.get("/api/round");
-              if (rndData && rndData.status) {
-                S.data.round = rndData;
-                renderRound();
-                if (document.body) document.body.classList.toggle("is-proposing", rndData.status === "proposing");
-              }
-              if (rndData && rndData.status === "proposing") {
-                continue;
-              }
-            } catch (e) { /* se falhar a checagem pontual, segue o reload normal */ }
-          }
-          const fresh = await reload({ announce: true });
+          // enquanto o agente propoe, cada proposta ja aparece na tela (sem aviso a cada uma); as decisoes
+          // continuam travadas ate a rodada abrir (body.is-proposing)
+          const wasProposing = agentProposing();
+          const fresh = await reload({ announce: !wasProposing });
           render();
           if (!fresh) setMsg("info", "Dados atualizados.");
         } else S.token = r.token;
@@ -1388,6 +1460,12 @@
       document.addEventListener("keydown", onKey);
       document.addEventListener("akme:mode", () => render());
       window.addEventListener("akme-channel", () => { if (S.data) { render(); renderBar(); } });
+      // o painel do agente mudou (ex.: ficou sem sinal): a trava da rodada e o aviso acompanham
+      window.addEventListener("akme:progress", () => {
+        if (!S.data || !agentProposing()) return;
+        const on = lockOn();
+        if (document.body.classList.contains("is-proposing") !== on) render(); else renderRound();
+      });
       S.wired = true;
     }
     buildCards();
@@ -1398,8 +1476,24 @@
     if (E1_STEPS.has(initialStep) && !stepCount(initialStep)) initialStep = [...E1_STEPS].find((id) => stepCount(id)) || initialStep;
     setStep(initialStep, false);
     render();
+    if (S.api && window.AkmeStatus) window.AkmeStatus.init(S.api);
     if (S.api) poll();
   }
 
   window.AkmeReview = { init, setTab };
+  // ponte para o painel do agente (status.js): onde o usuario esta, onde ha decisao e como ir ate la
+  window.AkmeNav = {
+    step: () => S.step,
+    data: () => S.data,
+    go: (id) => setStep(id),
+    refresh: () => { if (S.data) renderFlowNav(); },
+    toast: (text) => toast(text),
+    stepLabel,
+    // mesma ordem do botao do rodape: primeiro o que vem depois do passo atual
+    pendingSteps: () => {
+      const here = Math.max(DECIDE_STEPS.indexOf(S.step), 0);
+      const all = DECIDE_STEPS.filter((id) => stepCount(id) > 0).map((id) => ({ id, label: stepLabel(id), count: stepTodo(id), back: DECIDE_STEPS.indexOf(id) < here }));
+      return all.filter((s) => !s.back).concat(all.filter((s) => s.back));
+    },
+  };
 })();

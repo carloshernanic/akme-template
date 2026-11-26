@@ -779,7 +779,8 @@ def _merge_review(edit: Edit) -> dict[str, Any]:
     return p
 
 
-def apply_reviewed(project: Project, approved_by: str, stage: str = "all", via: str = "chat") -> dict[str, Any]:
+def apply_reviewed(project: Project, approved_by: str, stage: str = "all", via: str = "chat",
+                   progress: Any = None) -> dict[str, Any]:
     """Aplica em lote os pendentes com review, em ordem de created_at. `stage` limita o lote:
     requirements (etapa 1), ontology (etapas 2 e 3) ou all. Edicoes da ontologia so entram com os
     requisitos fechados; se o portao estiver ativo, elas ficam de fora e o resumo diz quantas."""
@@ -799,9 +800,14 @@ def apply_reviewed(project: Project, approved_by: str, stage: str = "all", via: 
     if any(e.type in gated for e in reviewed) and requirements_status(project)["gate_active"]:
         held = [e.id for e in reviewed if e.type in gated]
         reviewed = [e for e in reviewed if e.type not in gated]
-    out = apply_batch(project, [e.id for e in reviewed], approved_by)
+    from .review_round import close_round, mark_applying
+    mark_applying(project, True)  # wait_for_review nao confunde o lote gravando com "nada pendente"
+    try:
+        out = apply_batch(project, [e.id for e in reviewed], approved_by, progress=progress)
+    except BaseException:
+        mark_applying(project, False)
+        raise
     out["held_by_gate"] = held
-    from .review_round import close_round
     close_round(project, out, approved_by.strip(), via)
     return out
 

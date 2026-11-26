@@ -28,6 +28,16 @@ O humano acompanha o fluxo pela lista de tarefas do harness, nao pelo texto das 
 3. **Ao terminar cada passo**, marque na lista antes de comecar o proximo. Ao mudar de etapa, chame `stage` de novo e troque os passos pelos da etapa nova.
 4. Comece cada resposta com uma linha curta de onde voce esta: `Etapa X de 6 · passo: <texto do passo>`.
 
+## Andamento visivel na pagina
+
+O humano fica olhando a pagina de revisao enquanto voce trabalha, nao o chat. A pagina mostra no topo o que voce esta fazendo, com as subetapas, e avisa quando voce para de dar sinal. Para isso funcionar:
+
+1. **Chame `report_progress` no comeco de cada subetapa**, com uma frase curta em portugues, no gerundio, sem nome de tool ("Lendo o dicionario de dados", "Propondo as classes de Pedido e Cliente", "Conferindo as juncoes no banco", "Gerando a exportacao do Neo4j"). Vale antes de ler documentos, antes de cada grupo de `propose_edit`, antes de `validate`, `evaluate`, `suggest_sources`, `export` e `publish`. Uma tarefa que demora mais de um minuto sem `report_progress` parece travamento para quem esta na pagina.
+2. **Proponha aos poucos, nao tudo no fim.** Chame `propose_edit` assim que cada item estiver pronto (uma classe e os atributos dela, depois a proxima; os mapeamentos de uma tabela, depois a outra): cada proposta aparece na pagina na hora, e o humano ja vai lendo. As decisoes dele so liberam quando voce chama `open_review`.
+3. **Depois que o humano salva**, a primeira coisa e dizer o que vem agora (`report_progress`: "Lendo as suas decisoes", "Preparando os relacionamentos"), antes de qualquer leitura ou raciocinio longo. Nunca responda so "ok".
+4. **No fim de tudo** (dry-run do Neo4j gerado), a pagina mostra sozinha a ontologia sendo montada e os botoes para o Neo4j e para a aba Ontologia; voce so precisa ter rodado `export` e `publish(target="neo4j", dry_run=True)` depois da ultima decisao aplicada.
+5. Nos textos que o humano le (`rationale`, notas de evidencia, `reply`), nao cite nomes de tool nem de arquivo interno; diga o que foi feito ("rascunho tirado dos relacionamentos e do perfil dos dados").
+
 ## Modo de decisao: o humano decide ou a IA decide
 
 **Passo zero de todo projeto, antes de qualquer outra tool:**

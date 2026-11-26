@@ -42,6 +42,7 @@
   const mapKey = (m) => [m.term, m.source, m.column].map((x) => String(x ?? "")).join("|");
   const MULT_SHORT = { "muitos para um": ["n", "1"], "um para muitos": ["1", "n"], "um para um": ["1", "1"], "muitos para muitos": ["n", "n"] };
   const VIEW_ACTS = new Set(["det", "check", "ask"]);
+  const proposing = () => !!(document.body && document.body.classList.contains("is-proposing"));
 
   const O = { el: null, ctx: {}, M: null, wired: null, saving: false, showApplied: false, notice: "" };
 
@@ -224,11 +225,90 @@
     const pl = it.p.payload || {};
     return ("label" in it.vals ? it.vals.label.trim() : "") || pl.label || pl.name || "";
   };
+  // ---------- referencia fisica: catalogo › schema › tabela e a coluna apontada (so nomes e tipos, sem dado) ----------
+  const KEY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/></svg>';
+  const TABLE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 5h18v14H3zM3 10h18M9 10v9"/></svg>';
+  function typeGlyph(type) {
+    const t = String(type || "").toLowerCase();
+    if (/int|dec|num|float|double|real|long|short|byte/.test(t)) return ["#", "número"];
+    if (/date|time/.test(t)) return ["◷", "data"];
+    if (/bool/.test(t)) return ["✓", "booleano"];
+    return ["Aa", "texto"];
+  }
+  function crumbs(source) {
+    const parts = String(source || "").split(".");
+    return `<span class="mp-path">${parts.map((p, i) => `<span class="${i === parts.length - 1 ? "tb" : "ns"}">${esc(p)}</span>`).join('<i aria-hidden="true">›</i>')}</span>`;
+  }
+  function schemaOf(source) {
+    const full = ((O.ctx.data && O.ctx.data.source_schema) || {})[source];
+    if (full && full.length) return full;
+    return (((O.M && O.M.cols) || {})[source] || []).map((c) => (typeof c === "string" ? { name: c, type: "", key: false } : c));
+  }
+  // a tabela em miniatura: a coluna apontada em destaque, as vizinhas esmaecidas e o resto resumido
+  function miniSchema(source, column, term) {
+    const cols = schemaOf(source), at = cols.findIndex((c) => c.name === column);
+    const row = (c, hit) => {
+      const [g, gl] = typeGlyph(c.type);
+      return `<div class="mp-row${hit ? " hit" : ""}"><span class="g${c.key ? " key" : ""}" title="${esc(c.key ? "chave candidata" : gl)}">${c.key ? KEY_SVG : esc(g)}</span>
+        <span class="c">${esc(c.name)}</span><span class="t">${esc(c.type || "")}</span>${hit && term ? `<span class="to"><i aria-hidden="true">→</i>${esc(term)}</span>` : ""}</div>`;
+    };
+    const more = (n) => (n > 0 ? `<div class="mp-row more">${n === 1 ? "+ 1 coluna" : `+ ${n} colunas`}</div>` : "");
+    if (at < 0) return `<div class="mp-schema">${row({ name: column, type: "", key: false }, true)}</div>`;
+    const from = Math.max(0, Math.min(at - 1, cols.length - 3)), to = Math.min(cols.length, from + 3);
+    return `<div class="mp-schema" role="img" aria-label="Coluna ${esc(column)} da tabela ${esc(source)}">${more(from)}${cols.slice(from, to).map((c) => row(c, c.name === column)).join("")}${more(cols.length - to)}</div>`;
+  }
+  function termClass(name) {
+    const M = O.M || {};
+    const t = (M.terms || []).find((x) => x.name === name);
+    if (t) return t.class || "";
+    const p = (M.items || []).find((x) => x.p.type === "add_term" && (x.p.payload || {}).name === name);
+    return p ? p.p.payload.class || "" : "";
+  }
+  // nomes internos de tool nao dizem nada a quem revisa
+  const plain = (s) => String(s || "").replace(/\(?\bsuggest_sources\b\)?/g, "rascunho automático").replace(/\bcheck_source\b/g, "conferência no dado");
+  // o mapeamento em um desenho: a coluna da base (Dados) vira o atributo da ontologia (Camada semantica)
+  // nomes de coluna e atributo quebram so depois de "_" ou antes de maiuscula, nunca no meio da palavra
+  const brk = (n) => esc(n).replace(/_/g, "_<wbr>").replace(/([a-z])([A-Z])/g, "$1<wbr>$2");
+  function mapFlow(pl, cls) {
+    const col = schemaOf(pl.source).find((c) => c.name === pl.column) || { name: pl.column, type: "", key: false };
+    const [g, gl] = typeGlyph(col.type);
+    return `<div class="mp-flow" aria-label="Coluna ${esc(pl.column)} vira o atributo ${esc(pl.term)}">
+      <div class="mp-end"><span class="mp-lab">Dados</span><span class="mp-nm">${brk(pl.column)}</span>
+        <span class="mp-sub"><span class="g${col.key ? " key" : ""}" aria-hidden="true">${col.key ? KEY_SVG : esc(g)}</span>${esc(col.key ? "chave candidata" : col.type || gl)}</span></div>
+      <div class="mp-link" aria-hidden="true"><span class="shaft"></span></div>
+      <div class="mp-end sem"><span class="mp-lab">Camada semântica</span><span class="mp-nm">${brk(pl.term)}</span>
+        ${cls ? `<span class="mp-sub">atributo de <b>${esc(cls)}</b></span>` : ""}</div></div>`;
+  }
+  function mapBody(it) {
+    const pl = it.p.payload || {}, cls = termClass(pl.term), cq = it.p.requirement_id || "";
+    const role = ROLE_L[pl.role] || pl.role || "";
+    return `<div class="mp-tags">${role ? `<span class="mp-tag role-${esc(pl.role || "")}">${esc(role)}</span>` : ""}${cq ? `<span class="mp-tag cq" title="Pergunta de competência que motivou este mapeamento">responde ${esc(cq)}</span>` : ""}</div>
+      ${mapFlow(pl, cls)}
+      ${pl.expression ? `<p class="mp-expr"><span>expressão</span><code>${esc(pl.expression)}</code></p>` : ""}`;
+  }
+  function sourceBody(it) {
+    const pl = it.p.payload || {}, c = pl.checked || {}, vals = it.vals || {};
+    const node = `(:${pl.class || "?"})`, rows = typeof c.rows === "number" ? c.rows : null;
+    const keys = splitList(vals.key !== undefined ? vals.key : list(pl.key).join(","));
+    const types = splitList(vals.types !== undefined ? vals.types : mapText(pl.types)).map((x) => x.split(":").map((y) => y.trim()));
+    const cap = (vals.caption !== undefined ? vals.caption : pl.caption) || (c.caption && c.caption.alone && c.caption.column) || "";
+    const capAuto = !(vals.caption || pl.caption);
+    const nf = (n) => Number(n).toLocaleString("pt-BR");
+    return `<div class="src-flow"><span class="src-from">${TABLE_SVG}${crumbs(pl.source)}</span>
+        <span class="src-arrow"><span class="n">${rows != null ? `${nf(rows)} ${rows === 1 ? "linha" : "linhas"}` : "cada linha"}</span><i class="shaft" aria-hidden="true"></i><span class="n">${rows != null ? `${nf(rows)} ${rows === 1 ? "nó" : "nós"}` : "um nó"}</span></span>
+        <span class="src-to"><i class="ball" aria-hidden="true"></i>${esc(node)}</span></div>
+      <dl class="src-facts">
+        <div><dt>${KEY_SVG}Chave</dt><dd class="mono">${keys.length ? keys.map(esc).join(", ") : "—"}</dd><dd class="h">identifica cada nó, sem repetir</dd></div>
+        <div><dt>Nome exibido</dt><dd class="${cap ? "mono" : ""}">${cap ? esc(cap) : "classe e chave"}</dd><dd class="h">${cap ? (capAuto ? "escolha automática: " : "") + "o texto que aparece na bolinha" : "nenhuma coluna com cara de nome"}</dd></div>
+        <div><dt>Tipos convertidos</dt>${types.length ? types.map(([col, k]) => `<dd class="mono">${esc(col)} <span class="k">${esc(k || "")}</span></dd>`).join("") : '<dd>nenhum</dd><dd class="h">todas as colunas entram como texto</dd>'}</div>
+      </dl>`;
+  }
   function titleText(it) {
     const pl = it.p.payload || {}, t = it.p.type;
+    if (t === "add_source") return pl.exclude ? `${pl.source} fica fora do Neo4j` : `(:${pl.class || "?"}) ← ${pl.source}`;
     if (t === "add_class" || t === "add_relation") return labelOf(it) || it.v.title;
     if (t === "add_term") return `${pl.name} (atributo de ${pl.class})`;
-    if (t === "add_mapping" || MAP_TYPES.has(t)) return `${pl.term} → ${pl.source}.${pl.column}`;
+    if (t === "add_mapping" || MAP_TYPES.has(t)) return `${pl.source}.${pl.column} → ${pl.term}`; // Dados -> Camada, como no cartao
     if (t === "rename_class" || t === "rename_relation") return `${pl.name} → ${pl.new_name}`;
     return it.v.title;
   }
@@ -239,7 +319,10 @@
       return `${esc(lab || v.title)}${pl.name && lab && lab !== pl.name ? ` <span class="ou-ident mono">${esc(pl.name)}</span>` : ""}`;
     }
     if (t === "add_term") return `<span class="mono">${esc(pl.name)}</span> <span class="ou-ident">atributo de ${esc(pl.class)}</span>`;
-    if (t === "add_mapping" || MAP_TYPES.has(t)) return `<span class="mono">${esc(pl.term)}</span> <span class="ou-ident">→ ${esc(pl.source)}.${esc(pl.column)}</span>`;
+    if (t === "add_mapping") return `<span class="mono">${esc(pl.term)}</span>`;
+    if (t === "add_source") return pl.exclude ? `<span class="mono">${esc(String(pl.source || "").split(".").pop())}</span> <span class="ou-ident">fica fora do Neo4j</span>`
+      : `<span class="src-node"><i class="ball" aria-hidden="true"></i>(:${esc(pl.class || "?")})</span> <span class="ou-ident">nós no Neo4j</span>`;
+    if (MAP_TYPES.has(t)) return `<span class="mono">${esc(pl.term)}</span> <span class="ou-ident">→ ${esc(pl.source)}.${esc(pl.column)}</span>`;
     if (t === "rename_class" || t === "rename_relation") return `<span class="mono">${esc(pl.name)}</span> <span class="ou-ident">→</span> <span class="mono">${esc(pl.new_name)}</span>`;
     if (/^(update|remove)_/.test(t)) return esc(v.title);
     return `${esc(v.title)}${v.subtitle ? ` <span class="ou-ident">${esc(v.subtitle)}</span>` : ""}`;
@@ -298,6 +381,8 @@
   function gist(it) {
     const t = it.p.type, pl = it.p.payload || {};
     if (t === "add_relation") return relDiagram(it);
+    if (t === "add_mapping") return mapBody(it);
+    if (t === "add_source" && !pl.exclude) return sourceBody(it);
     if (t === "update_mapping") return mapDiff(pl);
     if (t === "remove_mapping") return `<p class="ou-gist"><b>Motivo da remoção:</b> ${esc(reasonOrPl(it))}</p>`;
     if (t === "rename_class") return `${pl.label ? `<p class="ou-gist">Rótulo: ${esc(pl.label)}</p>` : ""}<p class="p secondary">O nome muda também nos termos, relações e perguntas que citam a classe.</p>`;
@@ -313,7 +398,7 @@
   function evList(it) {
     return (it.v.evidence || []).map((ev) => {
       if (ev.kind === "conversation") return `<div class="ev">conversa${ev.who ? " com " + esc(ev.who) : ""}${ev.note ? ": " + esc(ev.note) : ""}</div>`;
-      if (!ev.path) return ev.note ? `<div class="ev">${esc(ev.note)}</div>` : "";
+      if (!ev.path) return ev.note ? `<div class="ev">${esc(plain(ev.note))}</div>` : "";
       const check = O.ctx.api && ev.quote
         ? ` <button type="button" class="check" data-o="check" data-q="${esc(ev.quote)}">conferir</button><span class="checked" aria-live="polite"></span>` : "";
       return `<div class="ev"><span class="path">${esc(ev.path)}${ev.locator ? " · " + esc(ev.locator) : ""}</span>${ev.quote ? `<span class="quote">“${esc(ev.quote)}”${check}</span>` : ""}</div>`;
@@ -335,6 +420,8 @@
     // o que ja aparece no card (titulo, desenho, frase principal) nao se repete aqui
     const shown = new Set(["Rótulo"]);
     if (t === "add_relation") shown.add("Multiplicidade");
+    if (t === "add_mapping") { shown.add("Papel"); shown.add("Expressão SQL"); }
+    if (t === "add_source") ["Chave", "Tipos", "Legenda"].forEach((l) => shown.add(l));
     const gistField = (v.fields || []).find((x) => PROSE.has(x.label));
     if (gistField && t !== "add_relation") shown.add(gistField.label);
     const meta = /^(update|remove|rename)_/.test(t) ? [] : (v.fields || []).filter((f) => !shown.has(f.label) && !(it.editing && (v.editable || []).some((e) => e.label === f.label)));
@@ -344,7 +431,7 @@
     return `<div class="cq-det" id="ou-det-${id}">
       <p class="eyebrow">${eyebrow.map(esc).join(" · ")}</p>
       ${it.editing ? editFields(it) : ""}${metaHtml}${evList(it)}${obs}
-      ${v.rationale ? `<p class="p secondary"><b>Justificativa da IA:</b> ${esc(v.rationale)}</p>` : ""}
+      ${v.rationale ? `<p class="p secondary"><b>Justificativa da IA:</b> ${esc(plain(v.rationale))}</p>` : ""}
       ${canEdit ? `<div><button type="button" class="lnk" data-o="edit" data-id="${id}">${it.editing ? "pronto" : "ajustar texto"}</button></div>` : ""}</div>`;
   }
   // "Situação: Aprovada → Reservada para o teste": o que a alteracao muda, sem abrir o cartao
@@ -376,6 +463,20 @@
     }
     const close = done(it) ? `<div><button type="button" class="btn btn-outline btn-sm" data-o="close" data-id="${id}">recolher</button></div>` : "";
     const alerts = (v.alerts || []).map((a) => `<p class="ou-alert">Conferir antes de aceitar: ${esc(a)}</p>`).join("");
+    // mapeamento e tabela do Neo4j: a referencia (tabela, coluna, no) e o que importa; o caminho da evidencia e
+    // a justificativa ficam em "ver detalhes", e os botoes sao menores
+    const ref = it.p.type === "add_mapping" || it.p.type === "add_source";
+    if (ref) {
+      return `<article class="rv-card cq-lean dec-sm ${it.p.type === "add_mapping" ? "mp-card" : "src-card"}${it.dec === "ok" ? " st-ok" : it.dec === "rej" ? " st-rej" : ""}" data-ou="${id}">
+      <div class="cq-body">
+        <h3 class="cq-q">${titleHtml(it)}</h3>
+        ${gist(it)}${alerts}
+        <div class="cq-sig"><button type="button" class="lnk" data-o="det" data-id="${id}" aria-expanded="${it.det}" aria-controls="ou-det-${id}">${it.det ? "esconder detalhes" : it.p.type === "add_source" ? "ver o que foi conferido no dado" : "ver detalhes"}</button>
+          ${askBtn(it)}${adj ? '<span class="mark">ajustada por você</span>' : ""}</div>
+        ${it.det ? details(it) : ""}
+      </div>
+      <div class="cq-decide"><div class="big">${big("ok", "✓ Aceitar", "bok")}${v.rejectable !== false ? big("rej", "✕ Rejeitar", "brej") : ""}</div>${after}${close}</div></article>`;
+    }
     return `<article class="rv-card cq-lean${it.dec === "ok" ? " st-ok" : it.dec === "rej" ? " st-rej" : ""}" data-ou="${id}">
       <div class="cq-body">
         <h3 class="cq-q">${titleHtml(it)}</h3>
@@ -443,12 +544,19 @@
     if (!maps.length) return "";
     const can = !isAuto() && !!O.ctx.api, nt = new Set(maps.map((m) => m.source)).size;
     const bt = (o, key, label) => `<button type="button" class="btn btn-outline ou-ap-btn" data-o="${o}" data-ref="${esc(key)}">${label}</button>`;
-    const rows = maps.map((m) => {
-      const key = mapKey(m), busy = mapBusy(M, key);
+    // mesma leitura dos cartoes de proposta: agrupado por tabela, Dados (coluna) -> Camada semantica (atributo)
+    const row = (m) => {
+      const key = mapKey(m), busy = mapBusy(M, key), cls = termClass(m.term), role = ROLE_L[m.role] || m.role || "";
       const acts = busy ? `<span class="m">${esc(busy)}</span>` : can ? `<span class="ou-ap-acts">${bt("amap", key, "Alterar")}${bt("rmap", key, "Remover")}</span>` : "";
-      return `<div class="e1-line ok ou-ap"><span class="i" aria-hidden="true">✓</span><span class="q"><span class="mono">${esc(m.term)}</span> <span class="ou-ident">→ <span class="mono">${esc(m.source)}.${esc(m.column)}</span></span></span>
-        <span class="ou-ap-meta">${esc(ROLE_L[m.role] || m.role || "")}</span>${acts}</div>`;
-    }).join("");
+      return `<div class="e1-line ok ou-ap mp-ap"><span class="i" aria-hidden="true">✓</span>
+        <span class="q mp-ap-flow" aria-label="Coluna ${esc(m.column)} vira o atributo ${esc(m.term)}"><span class="mono d">${brk(m.column)}</span><span class="mp-ap-arrow" aria-hidden="true"></span><span class="c"><span class="mono">${brk(m.term)}</span>${cls ? ` <span class="mp-of">de <b>${esc(cls)}</b></span>` : ""}</span></span>
+        ${role ? `<span class="ou-ap-meta">${esc(role)}</span>` : ""}${acts}</div>`;
+    };
+    const bySrc = new Map();
+    maps.forEach((m) => { const k = m.source || ""; if (!bySrc.has(k)) bySrc.set(k, []); bySrc.get(k).push(m); });
+    const rows = [...bySrc.entries()].map(([src, ms]) => `<section class="mp-ap-group">
+      <div class="mp-ap-head"><span class="mono tb">${esc(src.split(".").pop())}</span><span class="mp-ap-cols"><span>Dados</span><span aria-hidden="true">→</span><span>Camada semântica</span></span></div>
+      ${ms.map(row).join("")}</section>`).join("");
     if (alwaysOpen) {
       return `<div class="e1-applied"><h3 class="e1-sub">Mapeamentos aplicados <span class="ou-n">${maps.length}</span></h3><div class="e1-cqs">${rows}</div></div>`;
     }
@@ -561,6 +669,20 @@
         ).join("");
         return `<h3 class="e1-sub">${esc(GROUP_LABEL[g] || g)} <span class="ou-n">${its.length}</span></h3>${sections}`;
       }
+      if (g === "mapping") {
+        // por tabela: o caminho aparece uma vez no cabecalho, e cada card mostra so a coluna
+        const byTb = new Map();
+        its.forEach((it) => {
+          const src = String((it.p.payload || {}).source || "").trim() || "Sem tabela";
+          if (!byTb.has(src)) byTb.set(src, []);
+          byTb.get(src).push(it);
+        });
+        const sections = Array.from(byTb.entries()).map(([src, listIts]) => {
+          const nCols = schemaOf(src).length;
+          return `<section class="ou-term-class mp-table"><h4 class="ou-term-class-head">${TABLE_SVG}${crumbs(src)}<span class="ou-n">${listIts.length}</span>${nCols ? `<span class="mp-ncols">${plural(nCols, "coluna", "colunas")} na tabela</span>` : ""}</h4><div class="ou-term-sub mp-grid">${listIts.map(card).join("")}</div></section>`;
+        }).join("");
+        return `<h3 class="e1-sub">${esc(GROUP_LABEL[g] || g)} <span class="ou-n">${its.length}</span></h3>${sections}`;
+      }
       return `<h3 class="e1-sub">${esc(GROUP_LABEL[g] || g)} <span class="ou-n">${its.length}</span></h3><div class="e1-cqs">${its.map(card).join("")}</div>`;
     }).join("");
     const own = ownList.length ? `<h3 class="e1-sub">Suas alterações <span class="ou-n">${ownList.length}</span></h3><div class="e1-cqs">${ownList.map((o) => ownLine(o, M.own.indexOf(o))).join("")}</div>` : "";
@@ -588,7 +710,7 @@
     const away = elsewhere()[0];
     const any = visItems(M).length || visOwn(M).length || planOps(M, true).length || otherE1.length || away;
     // rodape: decidir o que falta aqui, ir ao passo com pendencia ou salvar tudo
-    const footLabel = missing(M).length ? "Próxima decisão ↓" : away ? `Ir para ${away.label} →` : "Conferir e salvar";
+    const footLabel = missing(M).length ? "Próxima decisão ↓" : away ? (away.back ? `← Falta decidir em ${away.label}` : `Ir para ${away.label} →`) : "Conferir e salvar";
     const f = O.ctx && O.ctx.groupFilter;
     const lead = f === "classes" ? "Revise, edite ou adicione classes e seus atributos."
       : f === "rels" ? "Defina e revise os relacionamentos entre classes."
@@ -597,7 +719,8 @@
     O.el.innerHTML = `<div class="e1 ou${auto ? " is-auto" : ""}">${auto ? '<p class="e1-auto">Modo automático: a IA decide e aplica. Aqui você acompanha.</p>' : ""}
       <p class="e1-lead">${lead}</p>
       <section class="e1-screen" data-screen="outras">${screenHtml(M)}</section>
-      ${any && !auto ? `<div class="e1-foot"><span class="e1-msg" id="ou-msg" role="status" aria-live="polite"></span><button type="button" class="btn" data-o="save">${esc(footLabel)}</button></div>` : ""}</div>`;
+      ${any && !auto ? `<div class="e1-foot"><span class="e1-msg" id="ou-msg" role="status" aria-live="polite"></span><button type="button" class="btn" data-o="save">${esc(footLabel)}</button></div>`
+        : `<div class="e1-foot"><span class="e1-msg e1-idle" id="ou-msg" role="status" aria-live="polite">${esc(window.AkmeStatus && window.AkmeStatus.idleNote ? window.AkmeStatus.idleNote() : "Nada para decidir aqui agora.")}</span></div>`}</div>`;
     if (focusSel) { const t = $(focusSel, O.el); if (t) t.focus({ preventScroll: true }); }
     if (O.notice) msg(O.notice);
     writeDraft(M);
@@ -624,6 +747,8 @@
     O.notice = "";
     const M = O.M, act = b.dataset.o, id = b.dataset.id, it = id ? M.byId[id] : null;
     if (isAuto() && !VIEW_ACTS.has(act)) return;
+    // rodada ainda chegando: da para ler e abrir cada proposta, mas nao decidir, criar ou aceitar em lote
+    if (proposing() && !VIEW_ACTS.has(act) && act !== "open" && act !== "close") { msg("As propostas ainda estão chegando. As decisões liberam quando o agente terminar esta rodada."); return; }
     if (id && !it) return;
     switch (act) {
       case "det": it.det = !it.det; return render(`[data-o="det"][data-id="${id}"]`);
@@ -1043,6 +1168,13 @@
     try { localStorage.removeItem(draftKey(project || (O.M && O.M.project) || "")); } catch (e) { /* sem armazenamento */ }
     O.M = null;
   }
+  // no resumo do salvar, a relacao mostra de onde para onde vai (Pedido → Cliente), nao so o rotulo
+  function sumTitle(it) {
+    if (it.p.type !== "add_relation") return titleText(it);
+    const pl = it.p.payload || {}, v = it.vals || {};
+    const dom = list(v.domain ?? pl.domain).join(", "), rng = list(v.range ?? pl.range).join(", ");
+    return dom || rng ? `${titleText(it)}: ${dom || "?"} → ${rng || "?"}` : titleText(it);
+  }
   function summaryHtml(M) {
     const li = (t, m, cls) => `<li class="${cls || ""}"><span class="q">${esc(t)}</span>${m ? `<span class="m">${esc(m)}</span>` : ""}</li>`;
     let html = "";
@@ -1051,7 +1183,7 @@
     groupKeys(M, itemsToShow).forEach((g) => {
       const its = itemsToShow.filter((it) => it.v.group === g);
       if (!its.length) return;
-      const rows = its.map((it) => (it.dec === "rej" ? li(titleText(it), "rejeitada: " + reasonOf(it), "off") : li(titleText(it), Object.keys(diffOf(it)).length ? "aceita com ajuste" : "aceita")));
+      const rows = its.map((it) => (it.dec === "rej" ? li(sumTitle(it), "rejeitada: " + reasonOf(it), "off") : li(sumTitle(it), Object.keys(diffOf(it)).length ? "aceita com ajuste" : "aceita")));
       html += `<h3 class="e1-sub">${esc(GROUP_LABEL[g] || g)}</h3><ul class="e1-sum">${rows.join("")}</ul>`;
     });
     if (M.own.length) html += `<h3 class="e1-sub">Suas alterações</h3><ul class="e1-sum">${M.own.map((o) => li(ownText(o), cut(ownSummary(o), 80))).join("")}</ul>`;
@@ -1102,6 +1234,7 @@
   }
   async function doSave() {
     const d = document.getElementById("ou-save"), M = O.M, api = O.ctx.api;
+    if (O.saving) return; // Enter repetido ou clique duplo: um salvar por vez
     const say = (h) => { d.querySelector("#ou-save-msg").innerHTML = h; };
     const inp = d.querySelector("#ou-save-name"), name = inp.value.trim();
     if (!name) { inp.classList.add("miss"); inp.focus(); say("<b>Falta:</b> seu nome"); return; }
@@ -1114,31 +1247,45 @@
     const e1Ops = (window.AkmeEtapa1 && window.AkmeEtapa1.collectOps) ? window.AkmeEtapa1.collectOps(O.ctx.data) : [];
     const ouOps = planOps(M);
     const ops = e1Ops.concat(ouOps);
+    // daqui em diante o dialogo mostra o andamento (fases do lote) no lugar do resumo; nada mais e clicavel
+    const form = d.querySelector("form"), live = document.createElement("div");
+    live.className = "ap-host";
+    form.classList.add("is-saving");
+    form.insertBefore(live, d.querySelector(".dlg-actions"));
+    const box = window.AkmeStatus ? window.AkmeStatus.applyBox(live) : null;
+    const liveOff = () => { if (box) box.stop(); live.remove(); form.classList.remove("is-saving"); };
     let i = 0, applying = false;
     try {
       for (const o of ops) {
         i++;
         ok.textContent = `Salvando ${i} de ${ops.length}…`;
+        if (box) box.saving(i, ops.length);
         await api.post(o.path, Object.assign({ reviewer: name }, o.body));
         // proposta feita sai da lista local; um novo clique nao duplica
         if (o.own && M.own.includes(o.own)) M.own.splice(M.own.indexOf(o.own), 1);
       }
       ok.textContent = "Aplicando…"; applying = true;
-      const out = await api.post("/api/apply", { approved_by: name, stage: "all" });
-      const after = (out && out.stage_after) || {}, n = (out.applied || []).length, nr = (out.rejected || []).length, held = (out.held_by_gate || []).length;
+      const applyBody = { approved_by: name, stage: "all" };
+      const out = box ? await box.run(api, applyBody) : await api.post("/api/apply", applyBody);
       O.saving = false;
       if (O.ctx.setBusy) O.ctx.setBusy(false);
       try { localStorage.removeItem(draftKey(M.project)); } catch (e) { /* sem armazenamento */ }
       if (e1Ops.length && window.AkmeEtapa1 && window.AkmeEtapa1.clearExternalDraft) {
         window.AkmeEtapa1.clearExternalDraft(M.project);
       }
-      d.querySelector("form").innerHTML = `<h2 class="h3-semibold" id="ou-save-t">Salvo e aplicado</h2>
-        <div class="e1-empty"><b>${plural(n, "decisão entrou", "decisões entraram")} na ontologia</b>
-          <span>${nr ? plural(nr, "rejeição ficou registrada", "rejeições ficaram registradas") + " no changelog. " : ""}${held ? plural(held, "proposta ficou", "propostas ficaram") + " esperando a etapa 1 fechar. " : ""}${window.AkmeChannel ? window.AkmeChannel.after() : "Volte para o chat: o agente segue para o próximo passo."}${after.label ? " Agora: " + esc(after.label) + "." : ""}</span></div>
-        <div class="dlg-actions"><button type="button" class="btn" data-s="done">Fechar</button></div>`;
-      d.querySelector('[data-s="done"]').focus();
+      liveOff();
+      if (window.AkmeStatus && window.AkmeStatus.applyDone) window.AkmeStatus.applyDone(d, out, "ou-save-t");
+      else {
+        // reserva se o status.js nao carregou: a pessoa sempre ve que salvou e consegue fechar
+        const n = ((out && out.applied) || []).length;
+        d.querySelector("form").innerHTML = `<h2 class="h3-semibold" id="ou-save-t">Salvo e aplicado</h2>
+          <div class="e1-empty"><b>${n} ${n === 1 ? "decisão entrou" : "decisões entraram"} na ontologia</b><span>Volte ao chat do agente para ele continuar.</span></div>
+          <div class="dlg-actions"><button type="button" class="btn" data-s="done">Fechar</button></div>`;
+        d.querySelector('[data-s="done"]').focus();
+      }
     } catch (e) {
       O.saving = false;
+      liveOff();
       if (O.ctx.setBusy) O.ctx.setBusy(false);
       btns.forEach((b) => { b.disabled = false; }); ok.textContent = "Tentar de novo";
       const errs = (e.body && e.body.new_errors) || [];

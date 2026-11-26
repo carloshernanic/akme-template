@@ -27,14 +27,34 @@
     ["regras_restricoes", "Regras e restrições"],
   ];
   const TYPE_L = Object.fromEntries(CQ_TYPES);
+  // ordem fixa por tipo (a do LOT) e, dentro do tipo, a de chegada ou o id; o tipo proposto decide o lugar,
+  // para o cartao nao pular de posicao enquanto a pessoa edita o tipo
+  const TYPE_ORDER = Object.fromEntries(CQ_TYPES.map(([v], i) => [v, i]));
+  const typeRank = (t) => (t in TYPE_ORDER ? TYPE_ORDER[t] : CQ_TYPES.length);
+  function byType(items, typeOf, idOf) {
+    return items.map((x, i) => [x, i]).sort((a, b) => typeRank(typeOf(a[0])) - typeRank(typeOf(b[0]))
+      || (idOf ? String(idOf(a[0])).localeCompare(String(idOf(b[0])), "pt", { numeric: true }) : 0) || a[1] - b[1]).map(([x]) => x);
+  }
+  // lista com um cabecalho pequeno a cada tipo novo
+  function typed(items, typeOf, html) {
+    let last = null;
+    return items.map((x) => {
+      const t = typeOf(x) || "", head = t !== last ? `<div class="e1-type-h">${esc(TYPE_L[t] || "Sem tipo")}</div>` : "";
+      last = t;
+      return head + html(x);
+    }).join("");
+  }
   const PRIO = [["high", "Alta"], ["medium", "Média"], ["low", "Baixa"]];
   const PRIO_L = Object.fromEntries(PRIO);
   // motivos de rejeicao: o rotulo vira o reason enviado; "outro" pede texto livre
-  const WHY = [["clara", "Pouco clara"], ["escopo", "Fora do caso de uso"], ["dados", "Os dados não respondem"], ["repetida", "Repetida"], ["outro", "Outro motivo"]];
+  // mesma lista e mesma ordem das outras etapas (outras.js); so o primeiro motivo e proprio da pergunta
+  const WHY = [["clara", "Pouco clara"], ["repetida", "Repetida"], ["escopo", "Fora do escopo"], ["dados", "Os dados não sustentam"], ["outro", "Outro motivo"]];
   const WHY_L = Object.fromEntries(WHY);
+  // rotulos antigos (rascunhos salvos antes da troca) continuam reconhecidos
+  const WHY_OLD = { "Fora do caso de uso": "escopo", "Os dados não respondem": "dados" };
   const STEPS = [
     { id: "uc", title: "Caso de uso", lead: "Marque os que valem para o projeto." },
-    { id: "cq", title: "Perguntas e glossário", lead: "Aceite, rejeite ou escreva a sua." },
+    { id: "cq", title: "CQs e glossário", lead: "Aceite, rejeite ou escreva a sua." },
     { id: "gd", title: "Lacunas e divergências", lead: "Decida o que fazer com cada uma." },
   ];
 
@@ -42,6 +62,7 @@
 
   // ---------- utilidades ----------
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const $ = (sel, el = document) => el.querySelector(sel);
   const list = (v) => (Array.isArray(v) ? v.map(String) : v ? [String(v)] : []);
   // etiqueta de obrigatorio: fica no html e some quando o campo e preenchido
@@ -118,7 +139,7 @@
           prio: rv && rv.decision === "accept" ? e.priority || pl.priority || "" : "", reason: rv && rv.decision === "reject" ? rv.reason || "" : "",
           why: "", open: false, det: false, editing: false,
           q: String(e.question ?? pl.question ?? ""), type: e.type ?? pl.type ?? "", concepts: list(e.concepts ?? pl.concepts) };
-        if (!was && it.reason) { const k = WHY.find(([, l]) => l === it.reason); it.why = k ? k[0] : "outro"; }
+        if (!was && it.reason) { const k = WHY.find(([, l]) => l === it.reason); it.why = k ? k[0] : WHY_OLD[it.reason] || "outro"; if (WHY_OLD[it.reason]) it.reason = WHY_L[it.why]; }
         Object.assign(it, { kind: "cq", payload: pl, rationale: p.rationale || "", saved: !!rv });
         M.cqs.push(it); M.byId[p.id] = it;
       } else if (p.type === "add_gap" || p.type === "add_divergence") {
@@ -215,6 +236,8 @@
       if (g) g.ai.push(c); else out.push(c);
     }
     M.ownCqs.forEach((o, i) => (byUc[o.uc] || none).own.push({ o, i }));
+    // a mesma ordem para a tela, para o "proxima decisao" e para o resumo: por tipo, depois por chegada
+    groups.concat(none).forEach((g) => { g.ai = byType(g.ai, (c) => (c.payload || {}).type || ""); });
     return { groups: groups.concat(none).filter((g) => g.ai.length || g.own.length), out };
   }
   function firstSource(evs) {
@@ -282,11 +305,12 @@
     const bar = `<div class="e1-cqbar"><span class="e1-count">${todo ? `<b>${todo}</b> ${todo === 1 ? "sugestão da IA para avaliar" : "sugestões da IA para avaliar"}` : "Nada pendente da IA"}</span>
       <span class="e1-cqbar-a">${todo ? `<button type="button" class="btn btn-outline" data-e1="cq-all" title="Aceita as ${todo} sugestões ainda sem decisão, com a prioridade sugerida pela IA (ou Média). Dá para rever cada uma depois.">✓ Aceitar tudo (${todo})</button>` : ""}
       <button type="button" class="btn btn-outline" data-e1="cq-new">+ Criar pergunta</button></span></div>`;
-    const body = groups.map((g) => `<h3 class="e1-sub">${esc(g.name)}</h3><div class="e1-cqs">${g.ai.map(cqCard).join("")}${g.own.map(({ o, i }) => ownCqLine(o, i)).join("")}</div>`).join("");
+    const pType = (c) => (c.payload || {}).type || "";
+    const body = groups.map((g) => `<h3 class="e1-sub">${esc(g.name)}</h3><div class="e1-cqs">${typed(g.ai, pType, cqCard)}${g.own.map(({ o, i }) => ownCqLine(o, i)).join("")}</div>`).join("");
     const fora = out.length ? `<details class="e1-more"><summary>Fora dos casos escolhidos (${out.length})</summary>${out.map((c) => `<div class="e1-line mute"><span class="q">${esc(c.q)}</span></div>`).join("")}<p class="p secondary">Não pedem decisão: ficam de fora junto com o caso de uso.</p></details>` : "";
     const ap = M.applied.cqs;
-    const aplicadas = ap.length ? `<div class="e1-applied"><h3 class="e1-sub">Perguntas aplicadas (${ap.length})</h3><div class="e1-cqs">${ap.map((q) => `<div class="e1-line ok"><span class="i" aria-hidden="true">✓</span><span class="q">${esc(q.question)}${q.status === "reserved" ? ' <span class="e1-seu">teste</span>' : ""}</span><span class="m">${esc(PRIO_L[q.priority] || q.status || "")}${q.reviewed_by ? " · " + esc(q.reviewed_by) : ""}</span></div>`).join("")}</div></div>` : "";
-    const nada = !groups.length ? `<div class="e1-empty"><b>${M.gls.length ? "Nenhuma pergunta pendente" : "Nada pendente para decidir"}</b><span>${M.gls.length ? "Confira as siglas do glossário abaixo." : ap.length ? "As perguntas aprovadas aparecem abaixo." : "Escreva uma pergunta se quiser."}</span></div>` : "";
+    const aplicadas = ap.length ? `<div class="e1-applied"><h3 class="e1-sub">Perguntas aplicadas (${ap.length})</h3><div class="e1-cqs">${typed(byType(ap, (q) => q.type, (q) => q.id || ""), (q) => q.type, (q) => `<div class="e1-line ok"><span class="i" aria-hidden="true">✓</span><span class="q">${esc(q.question)}${q.status === "reserved" ? ' <span class="e1-seu">teste</span>' : ""}</span><span class="m">${esc(PRIO_L[q.priority] || q.status || "")}${q.reviewed_by ? " · " + esc(q.reviewed_by) : ""}</span></div>`)}</div></div>` : "";
+    const nada = !groups.length ? `<div class="e1-empty"><b>${M.gls.length ? "Nenhuma pergunta pendente" : "Nada pendente para decidir"}</b><span>${M.gls.length ? "Confira as siglas do glossário abaixo." : ap.length ? "As perguntas aprovadas aparecem abaixo." : "As perguntas ainda não chegaram: o agente propõe depois que o caso de uso é salvo. Se quiser, escreva a sua."}</span></div>` : "";
     return `${bar}${nada}${body}${fora}${aplicadas}${sectionGl(M)}`;
   }
   // depois de decidir um card, o foco vai para o proximo que ainda espera decisao
@@ -350,6 +374,8 @@
   // modo automatico (a main marca o body): a IA decide e aplica; aqui so se acompanha
   const isAuto = () => document.body.dataset.decisionMode === "auto";
   const VIEW_ACTS = new Set(["go", "back", "next", "outras", "cq-det", "gd-det", "gd-more", "gd-ask"]);
+  const READ_ACTS = new Set(["cq-open", "cq-close", "gd-open", "gd-close"]);
+  const proposing = () => !!(document.body && document.body.classList.contains("is-proposing"));
 
   // ---------- tela 3: lacunas e divergencias ----------
   function needOf(c) {
@@ -397,7 +423,7 @@
       ${c.rationale ? `<p class="p secondary"><b>Justificativa da IA:</b> ${esc(c.rationale)}</p>` : ""}</div>` : "";
     return `<article class="rv-card cq-lean${gdDone(c) ? " st-ok" : ""}" data-gd="${id}">
       <div class="cq-body"><h3 class="cq-q">${esc(pl.question)}</h3>
-        <div class="cq-sig"><span class="e1-why">● ${esc(pl.reason || "os dados não respondem")}</span>
+        <div class="cq-sig"><span class="e1-gap-why"><b>Por que é lacuna:</b> ${esc(pl.reason || "os dados não respondem")}</span>
           <button type="button" class="lnk" data-e1="gd-det" data-id="${id}" aria-expanded="${c.det}" aria-controls="e1-det-${id}">${c.det ? "esconder detalhes" : "ver detalhes"}</button>${askBtn(c)}</div>${det}</div>
       <div class="cq-decide"><div class="e1-opts" role="group" aria-label="O que fazer com esta lacuna">${GAP_OPTS.map(([v, l]) => `<button type="button" data-e1="gd-set" data-id="${id}" data-v="${v}" aria-pressed="${c.choice === v}">${esc(l)}</button>`).join("")}</div>
         ${sug ? `<span class="choice-help">A IA sugere ${esc(sug)}.</span>` : ""}${openNote(c)}${needField(c)}${gdClose(c)}</div></article>`;
@@ -425,9 +451,12 @@
   }
   function screenGd(M) {
     const gaps = M.gds.filter((c) => c.kind === "gap"), divs = M.gds.filter((c) => c.kind === "div");
-    const ap = M.applied.gaps.map((g) => [g.question, GAP_L[g.decision] || g.decision])
-      .concat(M.applied.divs.map((d) => [divTitle(d), d.decision === "precedence" ? `Vale ${d.winner}` : DIV_L[d.decision] || d.decision]));
-    const aplicadas = ap.length ? `<div class="e1-applied"><h3 class="e1-sub">Lacunas e divergências aplicadas (${ap.length})</h3><div class="e1-cqs">${ap.map(([q, d]) => `<div class="e1-line ok"><span class="i" aria-hidden="true">✓</span><span class="q">${esc(q)}</span><span class="m">${esc(d || "")}</span></div>`).join("")}</div></div>` : "";
+    const ap = M.applied.gaps.map((g) => [g.question, GAP_L[g.decision] || g.decision, g.decision === "open", g.id])
+      .concat(M.applied.divs.map((d) => [divTitle(d), d.decision === "precedence" ? `Vale ${d.winner}` : DIV_L[d.decision] || d.decision, d.decision === "open", d.id]));
+    // item aplicado "em aberto" segura a Especificacao: fica visivel, com o que fazer, em vez de um check
+    const opened = ap.filter((a) => a[2]);
+    const openWarn = opened.length ? `<div class="e1-open-warn" role="note"><b>${opened.length === 1 ? "1 item ficou em aberto" : opened.length + " itens ficaram em aberto"}</b><span>A Especificação só fecha quando cada um tiver uma decisão. Para decidir agora, peça ao agente na conversa para propor de novo ${opened.map((a) => esc(a[3] || "")).filter(Boolean).join(", ")}.</span></div>` : "";
+    const aplicadas = ap.length ? `<div class="e1-applied"><h3 class="e1-sub">Lacunas e divergências aplicadas (${ap.length})</h3>${openWarn}<div class="e1-cqs">${ap.map(([q, d, op]) => `<div class="e1-line ${op ? "open" : "ok"}"><span class="i" aria-hidden="true">${op ? "!" : "✓"}</span><span class="q">${esc(q)}</span><span class="m">${esc(d || "")}</span></div>`).join("")}</div></div>` : "";
     if (!M.gds.length) return `<div class="e1-empty"><b>Nada pendente para decidir</b><span>${ap.length ? "Os itens já aplicados aparecem abaixo." : "Nenhuma lacuna ou divergência pendente."}</span></div>${aplicadas}`;
     return `${gaps.length ? `<h3 class="e1-sub">Lacunas</h3><p class="p secondary" style="margin-bottom:12px">Lacunas são perguntas de negócio que os dados e documentos atuais não respondem por falta de informação nas fontes.</p><div class="e1-cqs">${gaps.map(gapCard).join("")}</div>` : ""}
       ${divs.length ? `<h3 class="e1-sub">Divergências</h3><div class="e1-cqs">${divs.map(divCard).join("")}</div>` : ""}${aplicadas}`;
@@ -550,9 +579,7 @@
       : M.appliedReq.purpose || M.appliedReq.scope
         ? `<h3 class="e1-sub">Sobre o projeto</h3>${aboutCard(M.appliedReq)}`
         : "";
-    const nada = !M.ucs.length && !M.reqs.length && (chosenUcs(M).length || M.appliedReq.no_use_case)
-      ? `<div class="e1-empty"><b>Nada a decidir</b><span>Caso de uso já aprovado.</span></div>` : "";
-    return `${nada}<div class="e1-ucgrid">${cards}</div>
+    return `<div class="e1-ucgrid">${cards}</div>
       ${noUcBlock(M)}
       ${reqs}`;
   }
@@ -571,9 +598,14 @@
   const prevStep = (M) => { const v = visibleSteps(M); return v[v.indexOf(M.step) - 1]; };
   function screenHtml(M) {
     const s = STEPS[M.step];
+    const waitingUc = M.step === 0 && !M.ucs.length && !M.owns.length && !M.noUc && !chosenUcs(M).length && !hasNoUc(M);
     const lead = M.step === 0 && ucSaved(M) && M.reqs.length
       ? "Confira o propósito, escopo e usuários. O caso de uso já está salvo."
-      : s.lead;
+      : M.step === 0 && ucSaved(M) && !M.ucs.length
+        ? "Caso de uso salvo. Se quiser incluir outro, escreva abaixo."
+        : waitingUc
+          ? "O agente vai propor casos de uso tirados dos seus dados; eles aparecem aqui para você marcar. Se preferir, escreva o seu."
+          : s.lead;
     const body = M.step === 0 ? screenUc(M) : M.step === 1 ? screenCq(M) : screenGd(M);
     return `<p class="e1-lead">${esc(lead)}</p>${body}`;
   }
@@ -582,14 +614,33 @@
   const ouMissing = () => (E.ctx && E.ctx.ouMissing ? E.ctx.ouMissing() : []);
   // outros passos do menu com algo ainda sem decisao: [{id, label}]
   const elsewhere = () => (E.ctx && E.ctx.pendingElsewhere ? E.ctx.pendingElsewhere() : []);
+  // o salvar desta etapa so depende dos tres passos dela; pendencia de classes ou mapeamento nao trava
+  const STAGE1 = new Set(STEPS.map((s) => s.id));
+  const elsewhere1 = () => elsewhere().filter((s) => STAGE1.has(s.id));
+  // para frente: "Ir para"; para tras so quando nao sobra nada adiante, e o rotulo diz que falta decidir la
+  const awayLabel = (a) => (a.back ? `← Falta decidir em ${a.label}` : `Ir para ${a.label} →`);
   const hereMissing = (M) => missing(M, M.step).concat(ouMissing());
   function footLabel(M) {
     if (hereMissing(M).length) return "Próxima decisão ↓";
-    const away = elsewhere()[0];
-    return away ? `Ir para ${away.label} →` : "Conferir e salvar";
+    const away = elsewhere1()[0];
+    return away ? awayLabel(away) : "Conferir e salvar";
   }
+  // este passo tem algo para decidir ou gravar (proposta da IA, item seu ou escolha feita aqui)?
+  function stepWork(M, i) {
+    if (i === 0) return !!(M.ucs.length || M.reqs.length || M.noUcIds.length || M.owns.length || M.noUc);
+    if (i === 1) return !!(M.cqs.length || M.gls.length || M.ownCqs.length);
+    return !!M.gds.length;
+  }
+  const idleText = () => (window.AkmeStatus && window.AkmeStatus.idleNote ? window.AkmeStatus.idleNote() : "Nada para decidir aqui agora.");
   function footHtml(M) {
     const nx = nextStep(M);
+    // nada para decidir nem gravar aqui (ou modo automatico): o rodape so informa, sem botao que nao leva a lugar nenhum
+    const ouN = (window.AkmeOutras && window.AkmeOutras.collectOps) ? window.AkmeOutras.collectOps(E.ctx.data).length : 0;
+    const idle = isAuto() || (E.ctx && E.ctx.stepFilter && !stepWork(M, M.step) && !elsewhere1().length && !ouMissing().length && !ouN);
+    if (idle) {
+      const away = !isAuto() && E.ctx && E.ctx.stepFilter ? elsewhere()[0] : null;
+      return `<span class="e1-msg e1-idle" id="e1-msg" role="status" aria-live="polite">${esc(idleText())}</span>${away ? `<button type="button" class="btn" data-e1="next">${esc(awayLabel(away))}</button>` : ""}`;
+    }
     const next = E.ctx && E.ctx.stepFilter ? footLabel(M) : nx === undefined ? "Conferir e salvar" : `Próximo: ${STEPS[nx].title} →`;
     return `<span class="e1-msg" id="e1-msg" role="status" aria-live="polite"></span>
       ${prevStep(M) !== undefined ? '<button type="button" class="btn btn-outline" data-e1="back">← Voltar</button>' : ""}
@@ -659,11 +710,12 @@
   function onFoot() {
     const M = E.M, falta = hereMissing(M);
     if (falta.length) { msg(`<b>Falta:</b> ${falta.map(esc).join("; ")}`, "warn"); goFirstOpen(M); refreshFoot(); return; }
-    const away = elsewhere()[0];
+    const away = elsewhere1()[0];
     if (away && E.ctx.goStep) { E.ctx.goStep(away.id); return; }
     trySave();
   }
   function onNext() {
+    if (isAuto()) { const nx = nextStep(E.M); if (nx !== undefined) goStep(nx); return; }
     if (E.ctx && E.ctx.stepFilter) return onFoot();
     const falta = missing(E.M, E.M.step);
     if (falta.length) { msg(`<b>Falta:</b> ${falta.map(esc).join("; ")}`, "warn"); return; }
@@ -683,9 +735,12 @@
     // alteracoes do que ja foi aplicado aparecem embaixo desta tela (outras.js) e entram no mesmo salvar
     const ouMiss = ouMissing();
     if (ouMiss.length) { msg(`<b>Falta nas alterações:</b> ${ouMiss.map(esc).join("; ")}`, "warn"); return; }
-    // salvar grava a rodada inteira: nenhum passo do menu pode ficar com decisao pendente
-    const away = elsewhere();
+    // a etapa 1 fecha inteira: nenhum dos tres passos dela pode ficar com decisao pendente
+    const away = elsewhere1();
     if (away.length) { msg(`<b>Falta decidir em:</b> ${away.map((s) => esc(s.label)).join(", ")}`, "warn"); return; }
+    // nada novo para gravar (ja foi salvo e aplicado): nao abre o dialogo nem aplica de novo
+    const ouN = (window.AkmeOutras && window.AkmeOutras.collectOps) ? window.AkmeOutras.collectOps(E.ctx.data).length : 0;
+    if (!planOps(E.M).length && !ouN) { msg("Nada novo para salvar: as decisões desta etapa já foram gravadas e aplicadas.", ""); return; }
     openSave();
   }
   function onClick(e) {
@@ -693,6 +748,8 @@
     if (!b || !E.el.contains(b)) return;
     const M = E.M, act = b.dataset.e1, it = b.dataset.id ? M.byId[b.dataset.id] : null;
     if (isAuto() && !VIEW_ACTS.has(act)) return;
+    // rodada ainda chegando: da para ler e abrir cada proposta, mas nao decidir, criar ou aceitar em lote
+    if (proposing() && !VIEW_ACTS.has(act) && !READ_ACTS.has(act)) { msg("As propostas ainda estão chegando. As decisões liberam quando o agente terminar esta rodada.", ""); return; }
     switch (act) {
       case "go": return goStep(Number(b.dataset.step));
       case "back": return goStep(prevStep(M));
@@ -953,6 +1010,15 @@
     clearDraft(project || (E.M && E.M.project) || "");
     E.M = null;
   }
+  // mesma linha de contagem do dialogo das outras etapas (outras.js)
+  function saveCounts() {
+    const e1 = planOps(E.M), ou = (window.AkmeOutras && window.AkmeOutras.collectOps) ? window.AkmeOutras.collectOps(E.ctx.data) : [];
+    const all = e1.concat(ou), rej = all.filter((o) => o.body && o.body.decision === "reject").length;
+    const own = all.filter((o) => o.own || o.ownCq || o.path === "/api/propose").length;
+    const acc = all.length - rej - own;
+    const parts = [plural(acc, "aceita", "aceitas"), plural(rej, "rejeitada", "rejeitadas")];
+    return `${parts.join(", ")}${own ? ` e ${plural(own, "item seu", "itens seus")}` : ""}.`;
+  }
   function summaryHtml(M) {
     const sec = (title, rows) => (rows.length ? `<h3 class="e1-sub">${esc(title)}</h3><ul class="e1-sum">${rows.join("")}</ul>` : "");
     const li = (t, m, cls) => `<li class="${cls || ""}"><span class="q">${esc(t)}</span>${m ? `<span class="m">${esc(m)}</span>` : ""}</li>`;
@@ -998,10 +1064,11 @@
     const name = (E.ctx.reviewer || readName() || "").trim();
     d.innerHTML = `<form method="dialog" class="dlg-body" novalidate>
       <h2 class="h3-semibold" id="e1-save-t">Conferir e salvar</h2>
+      <p class="p secondary">${saveCounts()}</p>
       <div class="e1-sum-wrap">${summaryHtml(E.M)}</div>
       <div class="field"><label class="field-label" for="e1-save-name">Seu nome <span class="req"${name ? " hidden" : ""}>obrigatório</span></label>
         <input id="e1-save-name" class="input" type="text" autocomplete="name" value="${esc(name)}" placeholder="quem aprova"></div>
-      <p class="e1-dlg-msg" id="e1-save-msg" role="status" aria-live="polite">Salvar grava as decisões e aplica a etapa 1 na ontologia.</p>
+      <p class="e1-dlg-msg" id="e1-save-msg" role="status" aria-live="polite">Salvar grava as decisões e aplica na ontologia. A validação roda antes; se aparecer erro novo, nada muda.</p>
       <div class="dlg-actions"><button type="button" class="btn btn-outline" data-s="cancel">Voltar</button><button type="submit" class="btn" data-s="ok">Salvar e aplicar</button></div></form>`;
     d.querySelector("#e1-save-name").addEventListener("input", (e) => { d.querySelector('label[for="e1-save-name"] .req').hidden = !!e.target.value.trim(); e.target.classList.remove("miss"); });
     d.showModal();
@@ -1015,6 +1082,7 @@
   }
   async function doSave() {
     const d = document.getElementById("e1-save"), M = E.M, api = E.ctx.api;
+    if (E.saving) return; // Enter repetido ou clique duplo: um salvar por vez
     const say = (h) => { d.querySelector("#e1-save-msg").innerHTML = h; };
     const inp = d.querySelector("#e1-save-name"), name = inp.value.trim();
     if (!name) { inp.classList.add("miss"); inp.focus(); say("<b>Falta:</b> seu nome"); return; }
@@ -1025,11 +1093,19 @@
     const e1Ops = planOps(M);
     const ouOps = (window.AkmeOutras && window.AkmeOutras.collectOps) ? window.AkmeOutras.collectOps(E.ctx.data) : [];
     const ops = e1Ops.concat(ouOps);
+    // daqui em diante o dialogo mostra o andamento (fases do lote) no lugar do resumo; nada mais e clicavel
+    const form = d.querySelector("form"), live = document.createElement("div");
+    live.className = "ap-host";
+    form.classList.add("is-saving");
+    form.insertBefore(live, d.querySelector(".dlg-actions"));
+    const box = window.AkmeStatus ? window.AkmeStatus.applyBox(live) : null;
+    const liveOff = () => { if (box) box.stop(); live.remove(); form.classList.remove("is-saving"); };
     let i = 0, applying = false;
     try {
       for (const o of ops) {
         i++;
         ok.textContent = `Salvando ${i} de ${ops.length}…`;
+        if (box) box.saving(i, ops.length);
         const body = Object.assign({ reviewer: name }, o.body);
         if (o.ownCq) {
           const uc = o.ownCq.uc ? M.tmpMap[o.ownCq.uc] || o.ownCq.uc : "";
@@ -1047,20 +1123,26 @@
         if (o.ownCq) M.ownCqs.splice(M.ownCqs.indexOf(o.ownCq), 1);
       }
       ok.textContent = "Aplicando…"; applying = true;
-      const out = await api.post("/api/apply", { approved_by: name, stage: ouOps.length ? "all" : "requirements" });
-      const after = (out && out.stage_after) || {};
+      const applyBody = { approved_by: name, stage: ouOps.length ? "all" : "requirements" };
+      const out = box ? await box.run(api, applyBody) : await api.post("/api/apply", applyBody);
       E.saving = false;
       clearDraft(E.M.project);
       if (ouOps.length && window.AkmeOutras && window.AkmeOutras.clearExternalDraft) {
         window.AkmeOutras.clearExternalDraft(E.M.project);
       }
-      d.querySelector("form").innerHTML = `<h2 class="h3-semibold" id="e1-save-t">Alterações salvas e aplicadas</h2>
-        <div class="e1-empty"><b>${(out.applied || []).length} ${(out.applied || []).length === 1 ? "decisão entrou" : "decisões entraram"} na ontologia</b>
-          <span>${window.AkmeChannel ? window.AkmeChannel.after() : "Volte para o chat: o agente segue para o próximo passo."}${after.label ? " Agora: " + esc(after.label) + "." : ""}</span></div>
-        <div class="dlg-actions"><button type="button" class="btn" data-s="done">Fechar</button></div>`;
-      d.querySelector('[data-s="done"]').focus();
+      liveOff();
+      if (window.AkmeStatus && window.AkmeStatus.applyDone) window.AkmeStatus.applyDone(d, out, "e1-save-t");
+      else {
+        // reserva se o status.js nao carregou: a pessoa sempre ve que salvou e consegue fechar
+        const n = ((out && out.applied) || []).length;
+        d.querySelector("form").innerHTML = `<h2 class="h3-semibold" id="e1-save-t">Salvo e aplicado</h2>
+          <div class="e1-empty"><b>${n} ${n === 1 ? "decisão entrou" : "decisões entraram"} na ontologia</b><span>Volte ao chat do agente para ele continuar.</span></div>
+          <div class="dlg-actions"><button type="button" class="btn" data-s="done">Fechar</button></div>`;
+        d.querySelector('[data-s="done"]').focus();
+      }
     } catch (e) {
       E.saving = false;
+      liveOff();
       btns.forEach((b) => { b.disabled = false; }); ok.textContent = "Tentar de novo";
       const errs = (e.body && e.body.new_errors) || [];
       const where = applying ? "ao aplicar" : i ? `em ${esc(ops[i - 1].label)}` : "";

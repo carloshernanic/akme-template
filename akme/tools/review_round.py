@@ -48,12 +48,18 @@ def harness_label(client_name: str | None) -> str:
     return next((label for key, label in _HARNESSES if key in name), "")
 
 
+def _since(previous: dict[str, Any] | None) -> dict[str, Any]:
+    """Quando o humano aplicou a rodada anterior: a pagina mostra so o trabalho feito depois disso."""
+    at = (previous or {}).get("applied_at") or (previous or {}).get("since")
+    return {"since": at} if at else {}
+
+
 def mark_proposing(project: Project) -> dict[str, Any]:
     """Marca que o agente comecou a propor edicoes, antes de chamar open_review.
     A pagina congela a fila e mostra banner de trabalho ate a rodada ser aberta."""
     current = read_round(project)
     if not current or current.get("status") != "proposing":
-        data = {"id": "R-" + uuid.uuid4().hex[:8], "status": "proposing", "opened_at": now_iso()}
+        data = {"id": "R-" + uuid.uuid4().hex[:8], "status": "proposing", "opened_at": now_iso()} | _since(current)
     else:
         data = current
     _write(project, data)
@@ -70,11 +76,41 @@ def open_round(project: Project, harness: str = "") -> dict[str, Any]:
     if current and current.get("status") == "waiting":
         data = current
     else:
-        data = {"id": "R-" + uuid.uuid4().hex[:8], "status": "waiting", "opened_at": now_iso()}
+        data = {"id": "R-" + uuid.uuid4().hex[:8], "status": "waiting", "opened_at": now_iso()} | _since(current)
     data |= {"pending": len(pending), "undecided": sum(1 for e in pending if e.review is None),
              "harness": harness or data.get("harness", "")}
     _write(project, data)
     return data
+
+
+APPLYING_MAX = 30 * 60  # marcador mais velho que isso e de uma aplicacao que caiu: nao segura mais a espera
+
+
+def mark_applying(project: Project, on: bool) -> None:
+    """A aplicacao comecou (ou falhou): enquanto o marcador existe, wait_for_review sabe que os pendentes
+    sumiram porque o lote esta gravando, e espera a rodada fechar em vez de responder nothing_pending."""
+    current = read_round(project)
+    if not current or current.get("status") != "waiting":
+        return
+    if on:
+        current["applying_since"] = now_iso()
+    elif current.pop("applying_since", None) is None:
+        return
+    _write(project, current)
+
+
+def _applying(current: dict[str, Any]) -> bool:
+    since = current.get("applying_since")
+    if not since:
+        return False
+    try:
+        from datetime import datetime, timezone
+        at = datetime.fromisoformat(str(since))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - at).total_seconds() < APPLYING_MAX
+    except ValueError:
+        return False
 
 
 def close_round(project: Project, result: dict[str, Any], approved_by: str, via: str) -> dict[str, Any] | None:
@@ -83,6 +119,7 @@ def close_round(project: Project, result: dict[str, Any], approved_by: str, via:
     if not current or current.get("status") != "waiting":
         return None
     summary = result.get("summary") or {}
+    current.pop("applying_since", None)
     current |= {
         "status": "applied", "applied_at": now_iso(), "approved_by": approved_by, "via": via,
         "applied": len(result.get("applied") or []), "rejected": len(result.get("rejected") or []),
@@ -121,9 +158,16 @@ def wait_for_review(project: Project, round_id: str | None = None, timeout: floa
                     "next_step": st["next_step"], "checklist": st["checklist"]}
         pending = list_pending(project)
         if not pending:
-            # o lote apaga os pendentes antes de close_round gravar applied: espera um pouco a rodada fechar
+            # o lote apaga os pendentes antes de close_round gravar applied: espera a rodada fechar. Com o
+            # marcador de aplicacao em curso, espera o tempo que o lote levar (validate final de uma ontologia
+            # grande passa de 10 s); sem ele, so uma folga curta de 3 s
             grace = time.monotonic() + 3.0
-            while time.monotonic() < grace and (read_round(project) or {}).get("status") == "waiting":
+            while True:
+                now_round = read_round(project) or {}
+                if now_round.get("status") != "waiting":
+                    break
+                if not (_applying(now_round) or time.monotonic() < grace):
+                    break
                 time.sleep(0.1)
             if (read_round(project) or {}).get("status") == "applied":
                 continue

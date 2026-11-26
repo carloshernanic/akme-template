@@ -101,7 +101,7 @@
     if (auto) {
       $("#auto-spinner").hidden = !st.busy;
       $("#auto-title").textContent = st.busy ? "A IA está decidindo e aplicando as propostas" : "Modo automático";
-      $("#auto-text").textContent = `A IA decide em nome de ${S.decision.authorized_by || "quem autorizou"}; as decisões não aparecem aqui para não competir com ela. Você revê tudo no fim e pode pedir mudanças pela conversa.`;
+      $("#auto-text").textContent = `A IA decide e salva em nome de ${S.decision.authorized_by || "quem autorizou"}. Os passos mostram as propostas só para você acompanhar; para mudar algo, peça aqui na conversa.`;
     }
   }
 
