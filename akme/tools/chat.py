@@ -83,9 +83,72 @@ def activity_path(project: Project) -> Path:
     return project.pending_dir / ACTIVITY_FILE
 
 
-def mark_activity(project: Project, tool: str) -> None:
-    """O agente chamou uma tool do akme: a pagina mostra que ele esta trabalhando."""
-    write_text_atomic(activity_path(project), json.dumps({"tool": str(tool)[:80], "at": now_iso()}))
+RECENT_MAX = 30
+NOTE_MAX = 200
+
+
+def _write_activity(project: Project, data: dict[str, Any]) -> None:
+    activity_path(project).parent.mkdir(parents=True, exist_ok=True)
+    write_text_atomic(activity_path(project), json.dumps(data, ensure_ascii=False))
+
+
+def _inflight(data: dict[str, Any]) -> list[dict[str, Any]]:
+    return [c for c in data.get("inflight") or [] if isinstance(c, dict)]
+
+
+def mark_activity(project: Project, tool: str, call_id: str = "") -> None:
+    """O agente chamou uma tool do akme: a pagina mostra que ele esta trabalhando. `recent` guarda as ultimas
+    chamadas (a pagina monta as subetapas com elas), `inflight` todas as chamadas ainda sem resposta e
+    `running` a mais nova delas."""
+    with _lock:
+        data = read_activity(project)
+        now = now_iso()
+        recent = [r for r in data.get("recent") or [] if isinstance(r, dict)][-(RECENT_MAX - 1):]
+        recent.append({"tool": str(tool)[:80], "at": now})
+        call = {"tool": str(tool)[:80], "since": now, "id": str(call_id)}
+        inflight = [c for c in _inflight(data) if not call_id or c.get("id") != str(call_id)] + [call]
+        data |= {"tool": str(tool)[:80], "at": now, "recent": recent, "inflight": inflight[-RECENT_MAX:], "running": call}
+        _write_activity(project, data)
+
+
+def mark_done(project: Project, call_id: str = "") -> None:
+    """A tool respondeu: o agente voltou a pensar. Sem isso, uma tool demorada pareceria um agente parado.
+    Com chamadas em paralelo, `running` passa para a que ainda esta em curso, em vez de sumir."""
+    with _lock:
+        data = read_activity(project)
+        inflight = [c for c in _inflight(data) if call_id and c.get("id") != str(call_id)]
+        if call_id and not _inflight(data):
+            # arquivo de antes do inflight: so a chamada em running conta
+            running_id = (data.get("running") or {}).get("id") or ""
+            if running_id and running_id != call_id:
+                return
+        data |= {"inflight": inflight, "running": inflight[-1] if inflight else None, "ended_at": now_iso()}
+        _write_activity(project, data)
+
+
+def reset_running(project: Project) -> None:
+    """Sessao nova do agente: chamadas de uma sessao anterior (agente que caiu no meio de uma tool) nao
+    estao mais em curso. Sem isso a pagina diria 'trabalhando' por ate meia hora."""
+    with _lock:
+        data = read_activity(project)
+        if not data.get("running") and not data.get("inflight"):
+            return
+        data |= {"inflight": [], "running": None, "ended_at": now_iso()}
+        _write_activity(project, data)
+
+
+def set_note(project: Project, text: str) -> dict[str, Any]:
+    """Frase curta do agente sobre o que esta fazendo agora (tool report_progress); aparece na pagina."""
+    text = " ".join(str(text or "").split())[:NOTE_MAX]
+    with _lock:
+        data = read_activity(project)
+        now = now_iso()
+        notes = [n for n in data.get("notes") or [] if isinstance(n, dict)][-(RECENT_MAX - 1):]
+        if text:
+            notes.append({"text": text, "at": now})
+        data |= {"note": text, "note_at": now, "notes": notes}
+        _write_activity(project, data)
+    return {"note": text, "at": now}
 
 
 def read_activity(project: Project) -> dict[str, Any]:

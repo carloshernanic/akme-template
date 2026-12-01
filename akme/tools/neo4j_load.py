@@ -587,6 +587,8 @@ def publish_neo4j(project: Project, model: dict[str, Any], dry_run: bool, plan: 
     out = project.docs_dir / "publish" / "neo4j.cypher"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(_artifact(project, model, plan, batches), encoding="utf-8")
+    from .progress import stamp_neo4j
+    stamp_neo4j(project)  # a pagina compara pelo conteudo da ontologia, nao pela data do arquivo
     schema = out.with_name("neo4j_schema.md")
     schema.write_text(llm_schema(project, plan), encoding="utf-8")
     # tutorial do projeto no Browser e consultas salvas: a cada publicacao, carga ou dry-run; depois da carga, de novo,

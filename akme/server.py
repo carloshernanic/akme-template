@@ -308,6 +308,20 @@ def export() -> dict[str, Any]:
 
 
 @mcp.tool()
+def report_progress(text: str) -> dict[str, Any]:
+    """Diz ao humano, na pagina de revisao, o que voce esta fazendo agora: uma frase curta em portugues, no
+    gerundio ("Lendo o dicionario de dados", "Propondo as classes de Pedido e Cliente", "Gerando a exportacao
+    do Neo4j"). Chame no comeco de cada subetapa (antes de ler documentos, antes de cada grupo de propose_edit,
+    antes de validate, export e publish): a pagina mostra a frase ao lado da animacao e o humano sabe que voce
+    nao travou. Nao substitui reply nem open_review; nao pede decisao."""
+    from .tools import chat
+    try:
+        return {"shown": True} | chat.set_note(project(), text)
+    except OSError:
+        return {"shown": False}  # o sinal e so visual: nunca atrapalha o fluxo
+
+
+@mcp.tool()
 def reply(text: str, chat_id: str = "pagina") -> dict[str, Any]:
     """Responde ao usuario na pagina de revisao (modo canal). Use para toda resposta a uma mensagem
     <channel source="akme">: o texto aparece no chat da pagina. Aceita markdown simples."""

@@ -17,7 +17,7 @@ from typing import Any
 import anyio
 from mcp.server.stdio import stdio_server
 from mcp.shared.message import SessionMessage
-from mcp.types import JSONRPCMessage, JSONRPCNotification, JSONRPCRequest
+from mcp.types import JSONRPCError, JSONRPCMessage, JSONRPCNotification, JSONRPCRequest, JSONRPCResponse
 
 from .project import Project
 from .tools import chat
@@ -31,6 +31,7 @@ POLL = 0.5
 # vira True quando a primeira mensagem da pagina chega a sessao: dali em diante o humano esta na
 # pagina e nao ve o terminal, entao formularios do harness (elicitation) nao devem ser usados
 _state = {"active": False}
+_calls: set[str] = set()  # ids das tools/call ainda sem resposta
 
 
 def is_active() -> bool:
@@ -54,7 +55,8 @@ def handle_incoming(project: Project, msg: Any) -> bool:
     root = msg.message.root
     if isinstance(root, JSONRPCRequest) and root.method == "tools/call":
         try:
-            chat.mark_activity(project, str((root.params or {}).get("name") or ""))
+            _calls.add(str(root.id))
+            chat.mark_activity(project, str((root.params or {}).get("name") or ""), str(root.id))
         except OSError:
             pass  # o sinal e so visual: nunca derruba a chamada
         return False
@@ -66,6 +68,41 @@ def handle_incoming(project: Project, msg: Any) -> bool:
         chat.append(project, "permission", str(p.get("description") or ""), request_id=request_id,
                     tool_name=str(p.get("tool_name") or ""), input_preview=str(p.get("input_preview") or ""))
     return True
+
+
+def handle_outgoing(project: Project, msg: Any) -> None:
+    """A resposta de uma tools/call saiu: marca o fim da chamada (a pagina deixa de mostrar a tool como em curso)."""
+    if not isinstance(msg, SessionMessage):
+        return
+    root = msg.message.root
+    call_id = str(getattr(root, "id", ""))
+    if isinstance(root, (JSONRPCResponse, JSONRPCError)) and call_id in _calls:
+        _calls.discard(call_id)
+        try:
+            chat.mark_done(project, call_id)
+        except OSError:
+            pass  # o sinal e so visual
+
+
+class _Outgoing:
+    """Envolve o stream de saida do servidor MCP so para ver as respostas das tools; o resto e repassado."""
+
+    def __init__(self, project: Project, stream: Any) -> None:
+        self._project, self._stream = project, stream
+
+    async def send(self, msg: Any) -> None:
+        handle_outgoing(self._project, msg)
+        await self._stream.send(msg)
+
+    async def __aenter__(self) -> "_Outgoing":
+        await self._stream.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc: Any) -> Any:
+        return await self._stream.__aexit__(*exc)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
 
 
 def outgoing(project: Project, items: list[dict[str, Any]]) -> list[SessionMessage]:
@@ -131,12 +168,14 @@ async def run_stdio(server, project_factory) -> None:
     try:
         # sessao nova do agente = conversa nova na pagina; o log antigo fica como historico
         chat.append(project, "event", "nova sessao do agente", kind="session_start")
+        chat.reset_running(project)  # tool de uma sessao anterior que caiu nao esta mais em curso
     except OSError:
         pass
+    _calls.clear()
     async with stdio_server() as (read_stream, write_stream):
         forward, inner = anyio.create_memory_object_stream(100)
         async with anyio.create_task_group() as tg:
             tg.start_soon(_pump, project, read_stream, forward)
             tg.start_soon(_watch, project, write_stream)
-            await lowlevel.run(inner, write_stream, options)
+            await lowlevel.run(inner, _Outgoing(project, write_stream), options)
             tg.cancel_scope.cancel()
