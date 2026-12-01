@@ -27,7 +27,7 @@ Template para construir, validar e publicar uma ontologia e uma camada semântic
 - `uv run pytest -q` — roda os testes (a suíte inteira leva alguns minutos)
 - `uv run akme init --demo` e `uv run akme demo` — prepara e roda a demo
 - `uv run akme review` — serve a página local em `http://127.0.0.1:8765`
-- `uv run akme serve` — sobe o servidor MCP (stdio); registrado em `.mcp.json` (Claude Code), `.codex/config.toml` (Codex) e `.cursor/mcp.json` (Cursor); no Antigravity, com `agy mcp add` (ver README)
+- `uv run akme serve` — sobe o servidor MCP (stdio); registrado em `.mcp.json` (Claude Code), `.codex/config.toml` (Codex), `.cursor/mcp.json` (Cursor) e `.agents/mcp_config.json` (Antigravity); como autorizar em cada agente está no README
 - `claude --dangerously-load-development-channels server:akme` — modo canal (experimental, só Claude Code): a conversa com o agente acontece no painel "Conversa" da página local (`akme/channel.py`, log em `ontology/pending/chat.jsonl`)
 - `uv run akme connect | profile | validate | eval | export | stage | publish` — passos individuais
 - `uv run akme reset` — apaga a ontologia atual para começar outra do zero (pede confirmação e guarda cópia em `backups/`; o template em branco fica em `akme/template/`)
